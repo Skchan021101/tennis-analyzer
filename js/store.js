@@ -71,8 +71,10 @@ const blobToDataURL = (b) => new Promise((resolve, reject) => {
 });
 const dataURLToBlob = async (u) => (await fetch(u)).blob();
 
-export async function exportAll() {
-  const refs = await getAll('refs');
+// Private references (pro data with no licence to share) are left out
+// unless includePrivate is set.
+export async function exportAll({ includePrivate = false } = {}) {
+  const refs = (await getAll('refs')).filter((r) => includePrivate || !r.private);
   const sessions = await getAll('sessions');
   const enc = async (o) => {
     const out = { ...o };

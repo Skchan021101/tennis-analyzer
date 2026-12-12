@@ -110,12 +110,12 @@ and check with them before any commercial use.
 
 [antoinekeller/tennis_shot_recognition](https://github.com/antoinekeller/tennis_shot_recognition)
 ships about 1,350 one-second MoveNet skeleton clips from broadcast matches (Federer, Nadal,
-Alcaraz, Djokovic/Sock, Dimitrov/Thiem and one Roland-Garros match). Stroke Match can turn them
-into skeleton references named by player, such as *Federer · Forehand #12 · from behind*.
+Alcaraz, Djokovic/Sock, Dimitrov/Thiem and one Roland-Garros match). Stroke Match turns them into
+one reference per player and shot, such as *Federer · Forehand · average of 104 · from behind*.
 
 That dataset has **no licence**, so it is not in this repository and the public site doesn't
-include it. Keep it on your own laptop or phone, and don't commit it or a library export that
-contains it.
+include it. Keep it on your own laptop or phone, and don't commit it or share a library export that
+contains it. **Export** leaves these references out unless you say yes to including them.
 
 1. Get the data onto your laptop (any folder outside this repo, or `pro-data/` inside it, which git
    ignores):
@@ -127,26 +127,37 @@ contains it.
 2. Add it to the app, either way:
    - **In the browser:** **Pro library** → **Import a folder** → pick
      `pro-data/tennis_shot_recognition/dataset`. The CSV files are read in the browser and saved in
-     this browser's storage only, nothing is uploaded.
+     this browser's storage only; nothing is uploaded. Use **Import a folder**, not **Choose several
+     clips**: single files don't carry their player folder, so they would get the name, hand and
+     backhand type from the form instead.
    - **As one file** (handy for a phone): run
      `node tools/pro-keypoints.mjs pro-data/tennis_shot_recognition/dataset`, then **Pro library** →
-     **Import** → `pro-data/pro-references.json` (about 6 MB).
+     **Import** → `pro-data/pro-references.json` (about 100 KB). Add `--clips` to keep every single
+     clip as well (about 670 more, 6 MB).
 
-About 670 references are added: forehands, backhands and serves. "Neutral" clips aren't strokes and
-are skipped, as are the Roland-Garros backhands, because that file doesn't say whether they are
-one- or two-handed. Each pair folder has the same hitting hand and backhand type; Nadal is
-left-handed. Importing again replaces them rather than duplicating.
+You get 11 references: forehands and backhands. Each player's clips are averaged, because one clip
+is noisy: the dataset's box re-fits around the player every frame and, from behind, the model
+often swaps left and right. Every frame is hip-centred and scaled by the torso, the clips are lined
+up at preparation, contact and finish, and each joint takes the median. On clips left out of the
+average, the average scores 6–17 points higher than a single clip of the same player, and still
+scores each player's own clips higher than the other players' average.
 
-To compare with one player, open the reference in **Pro library** and tap **Use for forehand** (or
-the shot shown). Things to know:
+Skipped: "neutral" clips (not strokes), the serves (the clips are often not centred on the hit and
+the arms swap places, so contact can't be found), the Roland-Garros backhands (one- or two-handed
+isn't recorded), and any player with fewer than 3 clips of a shot. Each pair folder has the same
+hitting hand and backhand type; Nadal is left-handed. Importing again replaces them.
 
-- The broadcast camera is behind and above the court, so they are **from behind** references.
-  Film students from behind the baseline too; against side-on clips the scores mean little.
+To compare with one player, tap **Use for forehand** (or the shot shown) on the reference in
+**Pro library**. Things to know:
+
+- The broadcast camera is behind and above the court, so they are **from behind** references and
+  "Closest match" only uses them for students filmed from behind. Side-on, pick one by hand; it is
+  marked "different angle" and the score means little.
 - They are skeletons only (no video frames), about one second around the hit, so the take-back
-  can start before the clip does.
-- Joints are relative to a box that follows the player, so stepping in to the ball doesn't show.
-- Your own filmed references can be named by player the same way: put the name in the **Player or label**
-  field before **Import a folder** or **Choose several clips**.
+  can start before the clip does, and averaging softens the most extreme positions a little.
+- Joints are relative to the player's hips, so stepping in to the ball doesn't show.
+- Your own filmed references can be named by player the same way: put the name in the **Player or
+  label** field before **Import a folder** or **Choose several clips**.
 
 ## Filming tips
 
