@@ -5,8 +5,9 @@ import { openVideo, processClip, extractFrames, bitmapsToBlobs, blobsToBitmaps, 
 import * as store from './store.js';
 import { StrokeViewer } from './viewer.js';
 import { makeDemoSamples, DEMO_SIZE } from './demo.js';
+import { isKeypointCsv, refsFromKeypointFiles } from './prokeypoints.js';
 
-const APP_VERSION = 'Version 7 · replay saved strokes';
+const APP_VERSION = 'Version 8 · pro references by player';
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const viewName = (id) => VIEWS.find((v) => v.id === id)?.name || id;
@@ -964,9 +965,12 @@ async function bulkImport(files) {
   const path = (f) => f.webkitRelativePath || f.name;
   const clips = files.filter((f) => VIDEO_EXT.test(f.name) || f.type.startsWith('video/'))
     .sort((a, b) => path(a).localeCompare(path(b), undefined, { numeric: true }));
+  const csvs = files.filter((f) => isKeypointCsv(f.name));
   showMessage($('ref-message'), '');
   $('ref-pick').hidden = true;
-  if (!clips.length) { showMessage($('ref-message'), 'No video files were found in that selection.', 'error'); return; }
+  if (!clips.length && csvs.length) { await importKeypointFiles(csvs, path); return; }
+  if (csvs.length) showMessage($('ref-message'), `${csvs.length} keypoint CSV ${csvs.length === 1 ? 'file was' : 'files were'} left out: import keypoint files on their own, without videos.`);
+  if (!clips.length) { showMessage($('ref-message'), 'No video files or keypoint CSV files were found in that selection.', 'error'); return; }
 
   const opts = {
     shot: $('ref-shot').value,
@@ -1023,6 +1027,63 @@ async function bulkImport(files) {
   }
   $('bulk-fill').style.width = '100%';
   $('bulk-text').textContent = `Done: ${counts.ok} saved, ${counts.fail} failed, ${counts.skip} skipped.`;
+  bulkAbort = null;
+  refreshSetup();
+  renderLibrary();
+}
+
+// Pro keypoint CSV files (see README, "Pro keypoint references"): one
+// skeleton reference per player and shot, averaged over that player's clips,
+// stored only in this browser. Picked from a folder, the player comes from
+// the folder name; picked as single files (no folder), from this form.
+async function importKeypointFiles(files, path) {
+  bulkAbort = new AbortController();
+  const signal = bulkAbort.signal;
+  const sorted = files.sort((a, b) => path(a).localeCompare(path(b), undefined, { numeric: true }));
+  const shotSetting = $('ref-shot').value;
+  const fallback = {
+    name: $('ref-player').value.trim(),
+    hand: document.querySelector('input[name="ref-hand"]:checked').value,
+    backhand: /^backhand[12]$/.test(shotSetting) ? shotSetting : null,
+  };
+  const noFolder = sorted.every((f) => !f.webkitRelativePath);
+  $('bulk-panel').hidden = false;
+  $('bulk-list').innerHTML = '';
+  const texts = [];
+  for (let i = 0; i < sorted.length; i++) {
+    if (signal.aborted) break;
+    texts.push({ text: await sorted[i].text(), path: path(sorted[i]) });
+    if (i % 25 === 0) {
+      $('bulk-text').textContent = `Reading file ${i + 1} of ${sorted.length}`;
+      $('bulk-fill').style.width = `${Math.round((90 * i) / sorted.length)}%`;
+      await new Promise((r) => setTimeout(r));
+    }
+  }
+  if (signal.aborted) {
+    bulkAbort = null;
+    $('bulk-text').textContent = 'Stopped: nothing was saved.';
+    return;
+  }
+  $('bulk-text').textContent = 'Averaging each player\'s strokes…';
+  await new Promise((r) => setTimeout(r));
+  const { refs, skipped, failed } = refsFromKeypointFiles(texts, { fallback, createdAt: Date.now() });
+  await store.requestPersistence();
+  for (const ref of refs) {
+    await store.put('refs', ref);
+    state.refs = state.refs.filter((x) => x.id !== ref.id);
+    state.refs.push(ref);
+    refAnalyses.delete(ref.id);
+  }
+  $('bulk-list').innerHTML = [
+    ...refs.map((r) => `<li class="ok"><span class="mark">✓</span><span class="name">${esc(r.label)}</span><span class="what">Saved</span></li>`),
+    ...[...skipped].map(([why, n]) => `<li class="skip"><span class="mark">–</span><span class="name">${n} ${n === 1 ? 'file' : 'files'}</span><span class="what">${esc(why)}</span></li>`),
+    ...failed.slice(0, 20).map((f) => `<li class="fail"><span class="mark">✕</span><span class="name">${esc(f.path)}</span><span class="what">${esc(f.message)}</span></li>`),
+  ].join('');
+  $('bulk-fill').style.width = '100%';
+  $('bulk-text').textContent = `Done: ${refs.length} pro ${refs.length === 1 ? 'reference' : 'references'} saved from ${sorted.length} files${failed.length ? `, ${failed.length} failed` : ''}.`;
+  if (noFolder && refs.length) {
+    showMessage($('ref-message'), `These files had no player folder, so they were named "${fallback.name || 'Pro'}" and saved as ${fallback.hand === 'L' ? 'left' : 'right'}-handed from the form. Use Import a folder to name players from their folders.`);
+  }
   bulkAbort = null;
   refreshSetup();
   renderLibrary();
@@ -1200,14 +1261,16 @@ $('starter-btn').addEventListener('click', async (e) => {
 
 $('export-btn').addEventListener('click', async () => {
   try {
-    const data = await store.exportAll();
+    const nPrivate = state.refs.filter((r) => r.private).length;
+    const withPrivate = nPrivate > 0 && window.confirm(`Also export your ${nPrivate} private pro ${nPrivate === 1 ? 'reference' : 'references'}?\n\nOnly do this to move them to your own device. Their source data has no licence, so don't share the file. Choose Cancel to leave them out.`);
+    const data = await store.exportAll({ includePrivate: withPrivate });
     const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = `stroke-match-${new Date().toISOString().slice(0, 10)}.json`;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-    showMessage($('library-message'), `Exported ${data.refs.length} references and ${data.sessions.length} saved analyses.`, 'ok');
+    showMessage($('library-message'), `Exported ${data.refs.length} references and ${data.sessions.length} saved analyses${nPrivate && !withPrivate ? ` (${nPrivate} private pro ${nPrivate === 1 ? 'reference' : 'references'} left out)` : ''}.`, 'ok');
   } catch (e) { showMessage($('library-message'), `Export failed: ${e.message}`, 'error'); }
 });
 $('import-input').addEventListener('change', async (e) => {
