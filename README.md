@@ -106,6 +106,48 @@ That downloads take 1 of every experienced player (about 260 clips, roughly 90 M
 match. Forehand slice is skipped because the app doesn't analyze it. Please cite the THETIS authors,
 and check with them before any commercial use.
 
+## Pro keypoint references (private, on your own device)
+
+[antoinekeller/tennis_shot_recognition](https://github.com/antoinekeller/tennis_shot_recognition)
+ships about 1,350 one-second MoveNet skeleton clips from broadcast matches (Federer, Nadal,
+Alcaraz, Djokovic/Sock, Dimitrov/Thiem and one Roland-Garros match). Stroke Match can turn them
+into skeleton references named by player, such as *Federer · Forehand #12 · from behind*.
+
+That dataset has **no licence**, so it is not in this repository and the public site doesn't
+include it. Keep it on your own laptop or phone, and don't commit it or a library export that
+contains it.
+
+1. Get the data onto your laptop (any folder outside this repo, or `pro-data/` inside it, which git
+   ignores):
+
+   ```bash
+   git clone --depth 1 https://github.com/antoinekeller/tennis_shot_recognition pro-data/tennis_shot_recognition
+   ```
+
+2. Add it to the app, either way:
+   - **In the browser:** **Pro library** → **Import a folder** → pick
+     `pro-data/tennis_shot_recognition/dataset`. The CSV files are read in the browser and saved in
+     this browser's storage only, nothing is uploaded.
+   - **As one file** (handy for a phone): run
+     `node tools/pro-keypoints.mjs pro-data/tennis_shot_recognition/dataset`, then **Pro library** →
+     **Import** → `pro-data/pro-references.json` (about 6 MB).
+
+About 670 references are added: forehands, backhands and serves. "Neutral" clips aren't strokes and
+are skipped, as are the Roland-Garros backhands, because that file doesn't say whether they are
+one- or two-handed. Each pair folder has the same hitting hand and backhand type; Nadal is
+left-handed. Importing again replaces them rather than duplicating.
+
+To compare with one player, open the reference in **Pro library** and tap **Use for forehand** (or
+the shot shown). Things to know:
+
+- The broadcast camera is behind and above the court, so they are **from behind** references.
+  Film students from behind the baseline too; against side-on clips the scores mean little.
+- They are skeletons only (no video frames), about one second around the hit, so the take-back
+  can start before the clip does.
+- Joints are relative to a box that follows the player, so stepping in to the ball doesn't show.
+- Your own filmed references can be named by player the same way: put the name in the **Player or label**
+  field before **Import a folder** or **Choose several clips**.
+
 ## Filming tips
 
 - Keep the whole body in frame, with space above the head for serves and overheads.
@@ -154,6 +196,7 @@ generated strokes. They need Node 22 or later.
 | `js/capture.js` | Steps through clips frame by frame. The live camera loop keeps a 5.5-second buffer and confirms each stroke 1.6 s after its hand-speed peak, so a hit that follows the preparation replaces it. |
 | `js/shotmodel.js` | The trained shot recognisers (one per camera angle) and their measured accuracy. |
 | `library/starter.json` | The built-in starter references. |
+| `js/prokeypoints.js` | Turns pro keypoint CSV files (kept outside the repo) into player-named references. `tools/pro-keypoints.mjs` does the same from the command line. |
 | `js/analysis.js` | Cleans the tracks: fixes left/right swaps, fills gaps, smooths and resamples. Also finds strokes, events and metrics, and handles alignment and scoring. Pure functions, unit-tested in Node. |
 | `js/shots.js` | Shot definitions, checkpoint metrics, guide ranges and coaching copy. Edit this file to tune targets or wording. |
 | `js/viewer.js` | Synced side-by-side and overlay playback. |

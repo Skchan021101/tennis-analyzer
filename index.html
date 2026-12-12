@@ -250,11 +250,11 @@
           <label class="btn btn-secondary file-btn">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
             Choose several clips
-            <input type="file" id="bulk-files" accept="video/*" multiple>
+            <input type="file" id="bulk-files" accept="video/*,.csv,text/csv" multiple>
           </label>
         </div>
         <label class="check"><input type="checkbox" id="bulk-frames" checked> Keep video frames with each reference (needed for side-by-side video; uses about 1–2 MB per clip)</label>
-        <p class="hint">For several clips or a folder, the settings above apply to every clip. With Auto-detect, folder and file names such as <em>forehand</em>, <em>backhand2hands</em>, <em>backhand_slice</em>, <em>volley</em>, <em>serve</em> or <em>smash</em> set the shot; otherwise it's detected from the swing. Each clip gives one reference: its strongest stroke. The label field above is added in front of each file name.</p>
+        <p class="hint">For several clips or a folder, the settings above apply to every clip. With Auto-detect, folder and file names such as <em>forehand</em>, <em>backhand2hands</em>, <em>backhand_slice</em>, <em>volley</em>, <em>serve</em> or <em>smash</em> set the shot; otherwise it's detected from the swing. Each clip gives one reference: its strongest stroke. The label field above is added in front of each file name. A folder of pro keypoint CSV files (see the README) is added as skeleton references named by player, kept in this browser only.</p>
         <div class="bulk" id="bulk-panel" hidden>
           <div class="progress-head"><span id="bulk-text"></span><button type="button" class="btn btn-ghost" id="bulk-cancel">Stop</button></div>
           <div class="bar"><div class="bar-fill" id="bulk-fill"></div></div>

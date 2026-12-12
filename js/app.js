@@ -5,6 +5,7 @@ import { openVideo, processClip, extractFrames, bitmapsToBlobs, blobsToBitmaps, 
 import * as store from './store.js';
 import { StrokeViewer } from './viewer.js';
 import { makeDemoSamples, DEMO_SIZE } from './demo.js';
+import { isKeypointCsv, refFromKeypointCsv } from './prokeypoints.js';
 
 const APP_VERSION = 'Version 7 · replay saved strokes';
 const $ = (id) => document.getElementById(id);
@@ -964,9 +965,11 @@ async function bulkImport(files) {
   const path = (f) => f.webkitRelativePath || f.name;
   const clips = files.filter((f) => VIDEO_EXT.test(f.name) || f.type.startsWith('video/'))
     .sort((a, b) => path(a).localeCompare(path(b), undefined, { numeric: true }));
+  const csvs = files.filter((f) => isKeypointCsv(f.name));
   showMessage($('ref-message'), '');
   $('ref-pick').hidden = true;
-  if (!clips.length) { showMessage($('ref-message'), 'No video files were found in that selection.', 'error'); return; }
+  if (!clips.length && csvs.length) { await importKeypointFiles(csvs, path); return; }
+  if (!clips.length) { showMessage($('ref-message'), 'No video files or keypoint CSV files were found in that selection.', 'error'); return; }
 
   const opts = {
     shot: $('ref-shot').value,
@@ -1023,6 +1026,47 @@ async function bulkImport(files) {
   }
   $('bulk-fill').style.width = '100%';
   $('bulk-text').textContent = `Done: ${counts.ok} saved, ${counts.fail} failed, ${counts.skip} skipped.`;
+  bulkAbort = null;
+  refreshSetup();
+  renderLibrary();
+}
+
+// Pro keypoint CSV files (see README, "Pro keypoint references"): skeleton
+// references named by player, stored only in this browser.
+async function importKeypointFiles(files, path) {
+  bulkAbort = new AbortController();
+  const signal = bulkAbort.signal;
+  const sorted = files.sort((a, b) => path(a).localeCompare(path(b), undefined, { numeric: true }));
+  $('bulk-panel').hidden = false;
+  $('bulk-list').innerHTML = '';
+  const counts = { ok: 0, fail: 0, skip: 0 };
+  const failures = [];
+  const t0 = Date.now();
+  await store.requestPersistence();
+  for (let i = 0; i < sorted.length; i++) {
+    if (signal.aborted) { counts.skip += sorted.length - i; break; }
+    const f = sorted[i];
+    try {
+      const r = refFromKeypointCsv(await f.text(), path(f), { createdAt: t0 + i });
+      if (r.skip) { counts.skip++; continue; }
+      await store.put('refs', r.ref);
+      state.refs = state.refs.filter((x) => x.id !== r.ref.id);
+      state.refs.push(r.ref);
+      refAnalyses.delete(r.ref.id);
+      counts.ok++;
+    } catch (e) {
+      counts.fail++;
+      if (failures.length < 20) failures.push(`<li class="fail"><span class="mark">✕</span><span class="name">${esc(path(f))}</span><span class="what">${esc(e.message || String(e))}</span></li>`);
+    }
+    if (i % 25 === 0) {
+      $('bulk-text').textContent = `File ${i + 1} of ${sorted.length} · ${counts.ok} saved`;
+      $('bulk-fill').style.width = `${Math.round((100 * i) / sorted.length)}%`;
+      await new Promise((r) => setTimeout(r));
+    }
+  }
+  $('bulk-list').innerHTML = failures.join('');
+  $('bulk-fill').style.width = '100%';
+  $('bulk-text').textContent = `Done: ${counts.ok} pro references saved, ${counts.skip} skipped (not strokes or unknown backhand type), ${counts.fail} failed.`;
   bulkAbort = null;
   refreshSetup();
   renderLibrary();
