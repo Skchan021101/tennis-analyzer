@@ -331,7 +331,13 @@ export function canonScores(frames, hand) {
 const SEEN = 0.3;
 const SEEN_FAST = 0.2; // the hand is blurred near contact, so allow a little less
 
-// ---------- events & metrics ----------
+// ---------- swing direction ----------
+// Which way the swing moves across the image (+1 = towards +x), so the
+// canonical pose can be mirrored to always swing the same way.
+//
+// Side-on: the hitting hand's x movement just around contact, where it
+// crosses the image fastest. Also used by strokeFeatures, so the trained shot
+// models (js/shotmodel.js) see the same inputs from every camera angle.
 function swingDirection(frames, wri, contact) {
   const n = frames.length;
   const a = frames[Math.max(0, contact - 2)][wri], b = frames[Math.min(n - 1, contact + 2)][wri];
@@ -339,6 +345,48 @@ function swingDirection(frames, wri, contact) {
   return dx < 0 ? -1 : 1;
 }
 
+// From behind or in front the hand moves mostly towards or away from the
+// camera at contact, so its sideways movement there is close to noise and
+// flips with a frame's change in contact. Instead compare where the hand is,
+// relative to the hips, over the swing after contact with the swing before
+// it: from the take-back side to the follow-through side. When that travel is
+// too small to settle it, use the body: forehands, serves and overheads swing
+// from the hitting side across to the other side, backhands the other way, so
+// the hip line (hitting hip minus other hip) and the shot give the direction.
+export const SWING_WINDOW = 0.4; // seconds either side of contact
+const SWING_CLEAR = 0.4; // sideways travel, in torso lengths, that decides on its own
+const HIP_CLEAR = 0.05; // hip-line width, in torso lengths, that shows which side is which
+const BACKHAND_SIDE = new Set(['backhand1', 'backhand2', 'slice', 'bhVolley']);
+
+export function swingAcross(frames, { hand = 'R', shot = 'forehand', contact, fps = 30, torso = null } = {}) {
+  const n = frames.length;
+  const t = torso || torsoLength(frames);
+  const { wri } = handIdx(hand);
+  const ix = canonIndices(hand);
+  const c = clamp(contact, 0, n - 1);
+  const w = Math.max(2, Math.round(SWING_WINDOW * fps));
+  const rel = (i) => (frames[i][wri][0] - (frames[i][11][0] + frames[i][12][0]) / 2) / t;
+  const avg = (a, b) => {
+    let s = 0, k = 0;
+    for (let i = Math.max(0, a); i <= Math.min(n - 1, b); i++) { s += rel(i); k++; }
+    return k ? s / k : rel(c);
+  };
+  const travel = avg(c + 1, c + w) - avg(c - w, c - 1);
+  const hips = median(frames.map((f) => (f[ix.hitHip][0] - f[ix.offHip][0]) / t));
+  const prior = Math.abs(hips) >= HIP_CLEAR ? Math.sign(hips) * (BACKHAND_SIDE.has(shot) ? 1 : -1) : 0;
+  let dir;
+  if (Math.abs(travel) >= SWING_CLEAR || !prior) dir = travel < 0 ? -1 : 1;
+  else dir = prior;
+  return { dir, travel, prior };
+}
+
+// Swing direction for a stroke filmed from `view`; side-on is unchanged.
+export function strokeDirection(frames, { hand = 'R', shot = 'forehand', view = 'side', contact, fps = 30, torso = null } = {}) {
+  if (view === 'behind' || view === 'front') return swingAcross(frames, { hand, shot, contact, fps, torso }).dir;
+  return swingDirection(frames, handIdx(hand).wri, contact);
+}
+
+// ---------- events & metrics ----------
 // Checkpoints that a single camera can't measure from this angle. From the
 // front or behind, the swing toward the net runs along the camera's line of
 // sight, so 2D elbow and knee angles, "in front of the hips", trunk lean and
@@ -372,7 +420,7 @@ export function analyzeStroke(stroke, { shot, hand = 'R', timeScale = 1, view = 
 
   let contact = stroke.contact != null ? stroke.contact : v.indexOf(Math.max(...v));
   contact = clamp(contact, 1, Math.max(1, n - 2));
-  const dir = swingDirection(frames, wri, contact);
+  const dir = strokeDirection(frames, { hand: h, shot, view, contact, fps, torso });
   const canon = canonicalize(frames, h, dir, torso);
   const conf = canonScores(frames, h);
   const seen = (i, names, thr = SEEN) => names.every((nm) => conf[i][C[nm]] >= thr);

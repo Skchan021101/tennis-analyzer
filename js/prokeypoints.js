@@ -191,10 +191,10 @@ export function averageClips(clips, { createdAt = Date.now() } = {}) {
     const { contact, finish } = an.events;
     return { an, norm, contact, finish, tors, frames: c.frames };
   });
-  // From behind, the hand moves mostly towards the net at contact, so the
-  // sideways direction the app reads there varies from clip to clip. The
-  // whole group swings the same way, so take the majority and find each
-  // clip's end of preparation (hand furthest back) with it.
+  // The whole group swings the same way. The app reads a stable direction
+  // from behind (analysis.js, swingAcross), but a badly tracked clip can
+  // still disagree, so take the majority and find each clip's end of
+  // preparation (hand furthest back) with it.
   const dir = prepared.reduce((s, p) => s + p.an.dir, 0) >= 0 ? 1 : -1;
   const items = prepared.map((p) => {
     let prep = 0, best = Infinity;
@@ -227,7 +227,8 @@ export function averageClips(clips, { createdAt = Date.now() } = {}) {
   }
   for (const f of frames) for (let k = 1; k <= 4; k++) f[k] = [f[0][0], f[0][1], 0];
   // Contact as close to the aligned one as possible where the app reads the
-  // same swing direction as most clips, so comparisons aren't mirrored.
+  // same swing direction as most clips, so comparisons aren't mirrored
+  // (normally the aligned contact itself).
   const c0 = Math.round(target[2]) - start;
   const dirAt = (c) => A.analyzeStroke({ frames, fps: FPS, contact: c }, { shot, hand, view: 'behind' }).dir;
   const contact = [0, 1, -1, 2, -2, 3, -3].map((d) => c0 + d)

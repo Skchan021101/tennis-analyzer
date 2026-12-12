@@ -217,6 +217,17 @@ The measurements are 2D, taken from one camera:
 
 - Distances are in torso lengths (shoulders to hips), so camera distance doesn't matter.
 - Swings toward the left are mirrored, so footage filmed from either side compares fairly.
+  Side-on, the swing direction comes from the hand's movement just around contact. From behind
+  or in front the hand moves mostly towards or away from the camera at contact, so that reading
+  is close to noise and used to flip with a frame's change in contact, mirroring the comparison
+  and moving the end of preparation to the wrong end of the swing. For these angles the app
+  compares where the hand is, relative to the hips, in the 0.4 s after contact with the 0.4 s
+  before it (take-back side to follow-through side). When that travel is under 0.4 torso lengths,
+  it uses the body instead: forehands, serves and overheads swing from the hitting side across,
+  backhands the other way, and the hip line shows which side is which. On the behind and front
+  starter strokes, moving contact by up to 3 frames used to change the direction on 20 of 59
+  strokes and now changes none. The shot recogniser keeps the side-on reading for its inputs, so
+  its models and the accuracies above are unchanged.
 - Left-handers are compared hitting arm to hitting arm.
 - Angle-dependent numbers (contact in front, shoulder rotation, trunk lean) only mean something
   against a reference filmed from the same angle.
