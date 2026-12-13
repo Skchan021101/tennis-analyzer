@@ -1,138 +1,80 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import * as A from '../js/analysis.js';
-import { planWindows, strokeSpan, confirmStrokes, secondsLeft, fmtLeft, SCAN, MEASURE_FPS, MATCH_TOLERANCE } from '../js/longclip.js';
-import { SHOTS } from '../js/shots.js';
+import { makeDemoSamples } from '../js/demo.js';
 
-const lib = JSON.parse(fs.readFileSync(new URL('../library/starter.json', import.meta.url)));
-
-// A long practice set made of starter strokes: each one starts from where the
-// last one ended (an easing walk back to the ready position), with idle time
-// between, sampled at 30 fps like a phone video.
-function practiceSet(view) {
-  const refs = lib.refs.filter((r) => r.view === view && r.hand === 'R' && r.contact >= 15 && r.frames.length - r.contact >= 10);
-  const samples = [];
-  const truth = [];
-  let t = 0;
-  const dt = 1 / 30;
-  for (const r of refs) {
-    const f0 = r.frames[0];
-    const prev = samples.length ? samples[samples.length - 1].kps : f0;
-    const idle = 75; // 2.5 s
-    for (let k = 0; k < idle; k++) {
-      const a = Math.min(1, k / (idle * 0.6));
-      const e = a * a * (3 - 2 * a);
-      samples.push({ t, kps: f0.map((p, j) => [prev[j][0] * (1 - e) + p[0] * e, prev[j][1] * (1 - e) + p[1] * e, p[2]]) });
-      t += dt;
-    }
-    r.frames.forEach((f, k) => {
-      if (k === r.contact) truth.push(t);
-      samples.push({ t, kps: f });
-      t += dt;
-    });
-    for (let k = 0; k < 15; k++) { samples.push({ t, kps: r.frames[r.frames.length - 1] }); t += dt; }
+// A long practice session: the demo forehand played at given times, slowed
+// down by `slow` (a softer swing), with the player standing ready in between.
+function session(strokes, length) {
+  const one = makeDemoSamples('pro');
+  const ready = one[0].kps, finish = one[one.length - 1].kps;
+  const out = [];
+  // Hold the finish for 0.3 s, then move back to ready over a second.
+  const after = (dt, from) => {
+    const f = Math.min(1, Math.max(0, (dt - 0.3) / 1));
+    return from.map((p, j) => [p[0] + (ready[j][0] - p[0]) * f, p[1] + (ready[j][1] - p[1]) * f, p[2]]);
+  };
+  let t = 0, pose = ready, ended = 0;
+  for (const { at, slow } of strokes) {
+    for (; t < at; t += 1 / 30) out.push({ t, kps: after(t - ended, pose) });
+    for (const s of one) out.push({ t: at + s.t * slow, kps: s.kps });
+    ended = at + one[one.length - 1].t * slow;
+    t = ended + 1 / 30;
+    pose = finish;
   }
-  return { samples, truth, duration: t, width: refs[0].width, height: refs[0].height };
+  for (; t <= length; t += 1 / 30) out.push({ t, kps: after(t - ended, pose) });
+  return out;
 }
 
-// The two passes the app runs on a long clip, on recorded samples instead of
-// video: scan at SCAN.fps, then measure each window at full rate.
-function twoPass({ samples, duration, width, height }, view) {
-  const opts = { hand: 'R', shot: 'auto', view };
-  // The app seeks to every 1/SCAN.fps s: the nearest 30 fps frame.
-  const scanned = [];
-  for (let k = 0; Math.round((k * 30) / SCAN.fps) < samples.length; k++) scanned.push(samples[Math.round((k * 30) / SCAN.fps)]);
-  const scanSeq = A.buildSequence(scanned, { fps: SCAN.fps, width, height });
-  const spans = A.detectStrokes(scanSeq, { ...opts, sensitivity: SCAN.sensitivity, relative: SCAN.relative }).map((i) => ({
-    t: scanSeq.t0 + i / scanSeq.fps,
-    ...strokeSpan(SHOTS, 'auto', A.detectShot(A.cutStroke(scanSeq, i, 'auto'), { hand: 'R', view })),
+const contactsAt = (seq, found) => found.map((c) => +(c / seq.fps + seq.t0).toFixed(1));
+
+test('sliding max matches a brute-force max', () => {
+  const v = Array.from({ length: 300 }, (_, i) => Math.abs(Math.sin(i * 0.37) * 10 + Math.cos(i * 1.3) * 3));
+  for (const half of [0, 1, 7, 50, 400]) {
+    const fast = A.slidingMax(v, half);
+    v.forEach((_, i) => assert.equal(fast[i], Math.max(...v.slice(Math.max(0, i - half), i + half + 1))));
+  }
+});
+
+test('a soft swing far from a hard one is still found in a long clip', () => {
+  const samples = session([{ at: 1, slow: 1 }, { at: 30, slow: 3 }], 40);
+  const seq = A.buildSequence(samples, { fps: 30 });
+  const found = A.detectStrokes(seq, { hand: 'R', shot: 'auto' });
+  assert.equal(found.length, 2, `found at ${contactsAt(seq, found)}`);
+});
+
+test('long clips clean up quickly even with many unseen frames', () => {
+  // 10 minutes at 30 fps, with the hand unseen in most frames.
+  const base = makeDemoSamples('pro')[0].kps;
+  const samples = Array.from({ length: 18000 }, (_, i) => ({
+    t: i / 30, kps: base.map((p, j) => (j === 10 && i % 50 ? [p[0], p[1], 0.05] : p)),
   }));
-  const hits = spans.map((x) => x.t);
-  const windows = planWindows(spans, { duration });
-  const contacts = [];
-  const shots = [];
-  let measured = 0;
-  for (const w of windows) {
-    const part = samples.filter((s) => s.t >= w.start && s.t < w.end);
-    measured += part.length;
-    const seq = A.buildSequence(part, { fps: MEASURE_FPS, width, height });
-    const timeOf = (i) => seq.t0 + i / seq.fps;
-    for (const c of confirmStrokes(w.hits, (o) => A.detectStrokes(seq, { ...opts, ...o }), timeOf)) {
-      contacts.push(timeOf(c));
-      shots.push(A.detectShot(A.cutStroke(seq, c, 'auto'), { hand: 'R', view }).shot);
-    }
+  const t = performance.now();
+  A.buildSequence(samples, { fps: 30 });
+  assert.ok(performance.now() - t < 3000, `took ${Math.round(performance.now() - t)} ms`);
+});
+
+test('strokes found chunk by chunk match the whole clip and never change', () => {
+  const plan = [];
+  for (let i = 0; i < 40; i++) plan.push({ at: 2 + i * 7 + (i % 3), slow: [1, 1.5, 2.5, 1, 2][i % 5] });
+  const samples = session(plan, 290);
+  const opts = { hand: 'R', shot: 'auto' };
+  const whole = A.detectStrokes(A.buildSequence(samples, { fps: 30 }), opts);
+  assert.equal(whole.length, plan.length, "every swing is found");
+  let known = [];
+  for (let end = 60 * 30; end < samples.length; end += 60 * 30) {
+    const next = A.progressiveStrokes(A.buildSequence(samples.slice(0, end), { fps: 30 }), opts, known);
+    assert.deepEqual(next.slice(0, known.length), known, 'earlier strokes stay put');
+    assert.ok(next.length > known.length, 'each minute adds strokes');
+    known = next;
   }
-  return { hits, windows, contacts, shots, measured };
-}
-
-test('planWindows pads each hit, merges overlaps and stays inside the clip', () => {
-  const w = planWindows([10, 3, 4.5, 0.5, 60], { pre: 1, post: 0.5, pad: 0.4, duration: 60.2 });
-  assert.deepEqual(w.map((x) => [+x.start.toFixed(2), +x.end.toFixed(2), x.hits]), [
-    [0, 1.4, [0.5]],
-    [1.6, 5.4, [3, 4.5]], // 3 s and 4.5 s overlap: one window
-    [8.6, 10.9, [10]],
-    [58.6, 60.2, [60]],
-  ]);
-  assert.deepEqual(planWindows([], { pre: 1, post: 1 }), []);
+  const final = A.progressiveStrokes(A.buildSequence(samples, { fps: 30 }), opts, known, { final: true });
+  assert.deepEqual(final, whole);
 });
 
-test('strokeSpan keeps the long lead-in only for a possible serve or overhead', () => {
-  const sure = (shot) => ({ shot, sure: true, alternatives: [] });
-  assert.deepEqual(strokeSpan(SHOTS, 'auto', sure('forehand')), { pre: 1.1, post: 0.7 });
-  assert.deepEqual(strokeSpan(SHOTS, 'auto', sure('serve')), { pre: 1.8, post: 0.7 });
-  assert.deepEqual(strokeSpan(SHOTS, 'auto', { shot: 'forehand', sure: false, alternatives: [{ shot: 'forehand' }, { shot: 'overhead' }] }), { pre: 1.8, post: 0.7 });
-  assert.deepEqual(strokeSpan(SHOTS, 'fhVolley', null), { pre: 0.6, post: 0.4 }, 'a chosen shot uses its own window');
-});
-
-test('confirmStrokes keeps measured strokes near a scan hit and drops false alarms', () => {
-  const timeOf = (i) => i / 30;
-  // Normal settings find strokes at 1 s and 5 s; the scan said 1.1 s and 3 s.
-  const detect = (o) => (o.sensitivity ? [30, 95, 150] : [30, 150]);
-  assert.deepEqual(confirmStrokes([1.1, 3], detect, timeOf), [30, 95]);
-  // A hit with nothing near it even when lenient is dropped.
-  assert.deepEqual(confirmStrokes([8], () => [30], timeOf), []);
-  // The lenient pass doesn't add a second stroke right next to a kept one.
-  assert.deepEqual(confirmStrokes([1, 1.4], (o) => (o.sensitivity ? [30, 40] : [30]), timeOf), [30]);
-  assert.equal(MATCH_TOLERANCE, 0.5);
-});
-
-for (const view of ['side', 'behind']) {
-  test(`two passes find every stroke of a long practice set filmed ${view === 'side' ? 'side-on' : 'from behind'}`, () => {
-    const set = practiceSet(view);
-    assert.ok(set.truth.length >= 20 && set.duration > 90, `a long set: ${set.truth.length} strokes, ${set.duration.toFixed(0)} s`);
-    const { contacts, measured } = twoPass(set, view);
-    const missed = set.truth.filter((t) => !contacts.some((c) => Math.abs(c - t) < 0.15));
-    const extra = contacts.filter((c) => !set.truth.some((t) => Math.abs(c - t) < 0.15));
-    assert.deepEqual(missed, [], 'every stroke found');
-    assert.deepEqual(extra, [], 'no false strokes');
-    // The accurate model only runs on the stroke windows.
-    assert.ok(measured < 0.55 * set.samples.length, `measured ${measured} of ${set.samples.length} frames`);
-  });
-
-  test(`two passes give the contact and shot one full pass does (${view})`, () => {
-    const set = practiceSet(view);
-    const full = A.buildSequence(set.samples, { fps: 30, width: set.width, height: set.height });
-    const one = A.detectStrokes(full, { hand: 'R', shot: 'auto', view });
-    const { contacts, shots } = twoPass(set, view);
-    let sameShot = 0;
-    for (const i of one) {
-      const c = full.t0 + i / 30;
-      const k = contacts.findIndex((x) => Math.abs(x - c) < 0.15);
-      assert.ok(k >= 0, `stroke at ${c.toFixed(2)} s found by both`);
-      assert.ok(Math.abs(contacts[k] - c) <= 2 / 30 + 1e-9, `contact within 2 frames at ${c.toFixed(2)} s (${contacts[k].toFixed(3)})`);
-      if (shots[k] === A.detectShot(A.cutStroke(full, i, 'auto'), { hand: 'R', view }).shot) sameShot++;
-    }
-    assert.ok(sameShot >= one.length - 1, `same shot type for ${sameShot} of ${one.length}`);
-  });
-}
-
-test('time left is estimated from the work done so far', () => {
-  assert.equal(secondsLeft(1, 10, 100), null, 'too early to tell');
-  assert.equal(secondsLeft(10, 1, 100), null, 'too little done');
-  assert.equal(secondsLeft(20, 50, 100), 20);
-  assert.equal(fmtLeft(null), 'working out the time left…');
-  assert.equal(fmtLeft(30), 'less than a minute left');
-  assert.equal(fmtLeft(70), 'about a minute left');
-  assert.equal(fmtLeft(250), 'about 4 min left');
+test('progressive detection falls back to relaxed detection only at the end', () => {
+  const samples = session([{ at: 1, slow: 1 }], 5);
+  const seq = A.buildSequence(samples, { fps: 30 });
+  assert.deepEqual(A.progressiveStrokes(seq, { hand: 'R', shot: 'auto' }), [], 'too close to the end to settle');
+  assert.equal(A.progressiveStrokes(seq, { hand: 'R', shot: 'auto' }, [], { final: true }).length, 1);
 });

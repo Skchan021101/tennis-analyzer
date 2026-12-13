@@ -1,7 +1,7 @@
 import { SHOTS, SHOT_BY_ID, VIEWS, AUTO, METRICS, shotFromName } from './shots.js';
 import * as A from './analysis.js';
 import { createEstimator } from './pose.js';
-import { openVideo, processClip, extractFrames, bitmapsToBlobs, blobsToBitmaps, LiveSession } from './capture.js';
+import { openVideo, processClip, extractFrames, MAX_CLIP_SECONDS, MAX_CLIP_TEXT, bitmapsToBlobs, blobsToBitmaps, LiveSession } from './capture.js';
 import * as store from './store.js';
 import { StrokeViewer } from './viewer.js';
 import { makeDemoSamples, DEMO_SIZE } from './demo.js';
@@ -489,11 +489,22 @@ $('contact-show').addEventListener('click', () => viewer.jumpTo('contact'));
 let clipAbort = null;
 $('progress-cancel').addEventListener('click', () => clipAbort?.abort());
 
+// Cancel keeps the strokes measured so far.
+// Stop a clip that is still being tracked: another clip, the camera or a saved
+// stroke replaces it. The session already on screen stays until then.
+function dropClip() {
+  clipAbort?.abort();
+  clipAbort = null;
+}
+
 async function analyzeClipFile(file) {
   stopLive();
+  dropClip();
   showMessage($('analyze-message'), '');
-  clipAbort = new AbortController();
-  const signal = clipAbort.signal;
+  const abort = new AbortController();
+  clipAbort = abort;
+  const signal = abort.signal;
+  const active = () => clipAbort === abort; // false once replaced by another clip, the camera or a saved stroke
   const timeScale = +$('slowmo').value || 1;
   // Tracking a long clip takes minutes: keep the screen on meanwhile.
   let wake = null;
@@ -507,15 +518,18 @@ async function analyzeClipFile(file) {
     const opts = { hand: state.hand, shot: state.shot, view: state.view };
     const long = video.duration / timeScale > LONG_CLIP;
     const found = long ? await trackLongClip(video, timeScale, opts, signal) : await trackShortClip(video, timeScale, opts, signal);
+    if (!active()) { URL.revokeObjectURL(video.src); return; }
+    clipAbort = null;
     hideProgress('');
     releaseCurrent(); // a clip starts a new session
     state.current = null;
     state.clip = { video, duration: video.duration / timeScale, long };
     video = null; // kept for the session's frames
+    if (found.stopped) showMessage($('analyze-message'), `Stopped: ${found.strokes.length === 1 ? '1 stroke was' : `${found.strokes.length} strokes were`} measured before you stopped.`, 'ok');
     if (!found.strokes.length) {
       $('result').hidden = true;
       $('stroke-strip').hidden = true;
-      showMessage($('analyze-message'), 'No swing was found in this clip. Check that the whole body is in the frame, the "Plays" setting matches the student, and the clip includes the full stroke.', 'error');
+      if (!found.stopped) showMessage($('analyze-message'), 'No swing was found in this clip. Check that the whole body is in the frame, the "Plays" setting matches the student, and the clip includes the full stroke.', 'error');
       return;
     }
     const now = Date.now();
@@ -528,8 +542,10 @@ async function analyzeClipFile(file) {
     await selectLiveStroke(0);
     if (long && found.strokes.length > 1) $('session-review').scrollIntoView({ behavior: 'smooth', block: 'start' });
   } catch (e) {
-    hideProgress('');
     if (video) URL.revokeObjectURL(video.src);
+    if (!active()) return;
+    clipAbort = null;
+    hideProgress('');
     if (e.name !== 'AbortError') showMessage($('analyze-message'), e.message || String(e), 'error');
   } finally {
     try { await wake?.release(); } catch { /* ignore */ }
@@ -545,13 +561,21 @@ function clipStroke(res, contact) {
 async function trackShortClip(video, timeScale, opts, signal) {
   const est = await getEstimator('thunder', (t) => setProgress('', t, 0));
   const t0 = performance.now();
-  const res = await processClip(video, est, {
-    fps: MEASURE_FPS, timeScale, signal,
-    onProgress: (i, n) => setProgress('', `Tracking the player: frame ${i} of ${n}${n >= 300 ? ` · ${fmtLeft(secondsLeft((performance.now() - t0) / 1000, i, n))}` : ''}`, i / n),
-  });
+  let res, stopped = false;
+  try {
+    res = await processClip(video, est, {
+      fps: MEASURE_FPS, timeScale, signal,
+      onProgress: (i, n) => setProgress('', `Tracking the player: frame ${i} of ${n}${n >= 300 ? ` · ${fmtLeft(secondsLeft((performance.now() - t0) / 1000, i, n))}` : ''}`, i / n),
+    });
+  } catch (e) {
+    // Cancel keeps the strokes in the part that was tracked.
+    if (e.name !== 'AbortError' || !e.partial || clipAbort?.signal !== signal) throw e;
+    res = e.partial;
+    stopped = true;
+  }
   let contacts = A.detectStrokes(res.seq, opts);
   if (!contacts.length) contacts = A.detectStrokes(res.seq, { ...opts, sensitivity: 2.5, relative: 0.3 });
-  return { width: res.width, height: res.height, strokes: contacts.map((c) => clipStroke(res, c)) };
+  return { width: res.width, height: res.height, strokes: contacts.map((c) => clipStroke(res, c)), stopped };
 }
 
 // Long clips: scan the whole clip with the fast model to find the swings,
@@ -579,10 +603,17 @@ async function trackLongClip(video, timeScale, opts, signal) {
   t0 = performance.now();
   const strokes = [];
   for (const w of windows) {
-    const res = await processClip(video, accurate, {
-      fps: MEASURE_FPS, timeScale, signal, start: w.start * timeScale, end: w.end * timeScale,
-      onProgress: (i) => setProgress('', `Step 2 of 2 · measuring stroke ${Math.min(hits.length, measured + 1)} of ${hits.length} · ${fmtLeft(secondsLeft((performance.now() - t0) / 1000, done + i, total))}`, (done + i) / total),
-    });
+    let res;
+    try {
+      res = await processClip(video, accurate, {
+        fps: MEASURE_FPS, timeScale, signal, start: w.start * timeScale, end: w.end * timeScale,
+        onProgress: (i) => setProgress('', `Step 2 of 2 · measuring stroke ${Math.min(hits.length, measured + 1)} of ${hits.length} · ${fmtLeft(secondsLeft((performance.now() - t0) / 1000, done + i, total))}`, (done + i) / total),
+      });
+    } catch (e) {
+      // Cancel keeps the strokes measured so far (a clip replacing this one doesn't).
+      if (e.name === 'AbortError' && clipAbort?.signal === signal && strokes.length) return { width: scan.width, height: scan.height, strokes, stopped: true };
+      throw e;
+    }
     done += Math.max(1, Math.floor((w.end - w.start) * MEASURE_FPS));
     measured += w.hits.length;
     const timeOf = (i) => res.seq.t0 + i / res.seq.fps;
@@ -630,6 +661,7 @@ async function startLive() {
     return;
   }
   if (state.live) return;
+  dropClip();
   if (state.clip) { // the camera starts a new session after a clip
     endSession();
     state.current = null;
@@ -727,14 +759,8 @@ function dropFrames(e) {
   if (e.current) { e.current.full.images = null; e.current.images = null; }
 }
 
-// Clip frames are read one stroke at a time: the clip is one video element.
-let clipFrameQueue = Promise.resolve();
-function clipFrames(times) {
-  const video = state.clip.video;
-  const run = clipFrameQueue.then(() => extractFrames(video, times));
-  clipFrameQueue = run.catch(() => {});
-  return run;
-}
+// extractFrames takes the clip's video one caller at a time (capture.js).
+const clipFrames = (times) => extractFrames(state.clip.video, times);
 
 // Make sure a stroke has ready-to-draw frames: decoded again from its
 // compressed copy, or for a clip stroke read again from the clip.
@@ -1169,7 +1195,8 @@ async function openSession(rec) {
   if (!rec?.stroke) return;
   stopLive();
   releaseCurrent();
-  state.clip = null;
+  dropClip();
+  hideProgress('');
   $('stroke-strip').hidden = true;
   // Analyse it as it was recorded: same camera angle and hand.
   state.view = rec.view || state.view;
@@ -1241,7 +1268,7 @@ $('ref-input').addEventListener('change', async (e) => {
     setProgress('ref-', 'Loading the pose model…', 0);
     const est = await getEstimator('thunder', (t) => setProgress('ref-', t, 0));
     const video = await openVideo(file);
-    if (video.duration > 90) throw new Error('That clip is longer than 90 seconds. Trim it to the strokes you want.');
+    if (video.duration > MAX_CLIP_SECONDS) throw new Error(`That clip is longer than ${MAX_CLIP_TEXT}. Trim it to the strokes you want.`);
     const res = await processClip(video, est, {
       fps: 30, timeScale, signal: refAbort.signal,
       onProgress: (i, n) => setProgress('ref-', `Tracking the player: frame ${i} of ${n}`, i / n),
@@ -1469,7 +1496,7 @@ async function importClip(file, filePath, opts, est, signal, onProgress) {
   if (named === 'unsupported') return { status: 'skip', text: 'Forehand slice isn\'t analyzed' };
   const video = await openVideo(file);
   try {
-    if (video.duration > 90) return { status: 'skip', text: 'Longer than 90 s' };
+    if (video.duration > MAX_CLIP_SECONDS) return { status: 'skip', text: `Longer than ${MAX_CLIP_TEXT}` };
     const res = await processClip(video, est, { fps: 30, timeScale: opts.timeScale, signal, onProgress });
     const hint = named || 'auto';
     let contacts = A.detectStrokes(res.seq, { hand: opts.hand, shot: hint, view: opts.view });
@@ -1513,6 +1540,7 @@ $('delete-all-refs').addEventListener('click', async (e) => {
   state.refs = [];
   state.refBitmaps.forEach((b) => b?.forEach((x) => x.close?.()));
   state.refBitmaps.clear();
+  closeRefPreview();
   refAnalyses.clear();
   refreshSetup();
   renderLibrary();
@@ -1568,7 +1596,9 @@ async function renderLibrary() {
           <div class="ref-card-body">
             <div class="ref-card-title">${esc(r.label)}</div>
             <div class="ref-card-meta">${r.hand === 'L' ? 'Left' : 'Right'}-handed · ${viewName(r.view)} · ${fmtDate(r.createdAt)}</div>
+            ${r.images?.length ? '' : `<span class="ref-card-badge" title="${r.private || !r.width ? 'Made from keypoint data: there is no video for this reference.' : 'Saved without video frames.'}">Skeleton only</span>`}
             <div class="ref-card-actions">
+              <button type="button" class="btn btn-secondary btn-small" data-act="play">${r.images?.length ? 'Play' : 'Play skeleton'}</button>
               <button type="button" class="btn btn-ghost btn-small" data-act="use">Use for ${esc(s.name.toLowerCase())}</button>
               <button type="button" class="btn btn-danger btn-small" data-act="delete">Delete</button>
             </div>
@@ -1592,7 +1622,9 @@ $('ref-list').addEventListener('click', async (e) => {
   if (!btn) return;
   const id = btn.closest('.ref-card').dataset.id;
   const r = state.refs.find((x) => x.id === id);
-  if (btn.dataset.act === 'use') {
+  if (btn.dataset.act === 'play') {
+    await openRefPreview(r);
+  } else if (btn.dataset.act === 'use') {
     // Make it the reference for its shot (works with auto-detect too).
     prefs.refByShot = { ...(prefs.refByShot || {}), [r.shot]: r.id };
     savePrefs();
@@ -1606,6 +1638,7 @@ $('ref-list').addEventListener('click', async (e) => {
       setTimeout(() => { if (btn.isConnected) { btn.dataset.confirm = ''; btn.textContent = 'Delete'; } }, 4000);
       return;
     }
+    if (refPreview.id === id) closeRefPreview();
     await store.remove('refs', id);
     state.refs = state.refs.filter((x) => x.id !== id);
     state.refBitmaps.get(id)?.forEach((b) => b.close?.());
@@ -1615,6 +1648,34 @@ $('ref-list').addEventListener('click', async (e) => {
     renderLibrary();
   }
 });
+
+// Play a saved reference on its own: full video frames when it has them,
+// with the skeleton overlay that can be switched off.
+const refPreview = { id: null, images: null, viewer: null };
+async function openRefPreview(r) {
+  closeRefPreview();
+  refPreview.viewer ||= new StrokeViewer($('ref-preview-viewer'));
+  let images = null;
+  try { images = r.images?.length ? await blobsToBitmaps(r.images) : null; } catch { images = null; }
+  refPreview.id = r.id;
+  refPreview.images = images;
+  const side = { ...refSide(r), images };
+  $('ref-preview-title').textContent = `${r.label} · ${SHOT_BY_ID[r.shot].name}${images ? '' : ' (skeleton only)'}`;
+  $('ref-preview').hidden = false;
+  refPreview.viewer.setMode('side');
+  refPreview.viewer.setData({ student: side, ref: null, phases: SHOT_BY_ID[r.shot].phases });
+  refPreview.viewer.jumpTo('contact');
+  $('ref-preview').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+}
+function closeRefPreview() {
+  if (!refPreview.id) return;
+  refPreview.viewer?.pause();
+  refPreview.images?.forEach((b) => b.close?.());
+  refPreview.id = null;
+  refPreview.images = null;
+  $('ref-preview').hidden = true;
+}
+$('ref-preview-close').addEventListener('click', closeRefPreview);
 
 $('starter-btn').addEventListener('click', async (e) => {
   const btn = e.currentTarget;
@@ -1723,7 +1784,13 @@ buildSetup();
 refreshSetup();
 route();
 showDemo();
-reloadData().then(() => { if (!location.hash || location.hash === '#analyze') renderCurrent(); });
+// Re-render whichever tab is open once the saved data has loaded, so a page
+// opened straight on Library or History doesn't show them empty.
+reloadData().then(() => {
+  if (!location.hash || location.hash === '#analyze') renderCurrent();
+  else if (location.hash === '#library') renderLibrary();
+  else if (location.hash === '#history') renderHistory();
+});
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => reg.update()).catch(() => {});

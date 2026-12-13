@@ -32,8 +32,10 @@ with TensorFlow.js.
   weakest) keep it compressed, and older strokes keep the skeleton only, which still compares fully.
 - **Clips.** Upload a video, or record one with the phone's camera app, up to 20 minutes: a single
   stroke or a whole practice set. Every stroke in the clip is found, scored and listed in the
-  session review. Slow-motion clips (2×, 4×, 8×) are supported. Mark the speed so timing and
-  hand-speed numbers are correct.
+  session review. Cancel keeps the strokes measured so far. Slow-motion clips (2×, 4×, 8×) are
+  supported. Mark the speed so timing and hand-speed numbers are correct. A swing only has to
+  reach part of the speed of the fastest swing within 10 s of it, so one hard serve doesn't hide
+  softer volleys minutes away.
 - **Long clips** (over 30 seconds) are tracked in two passes so they don't take forever. First the
   fast pose model scans the whole clip at 12 frames a second to find the swings. Then the accurate
   model measures only a short window around each swing at full frame rate: 1.1 s before contact,
@@ -41,11 +43,14 @@ with TensorFlow.js.
   screen is kept on. Keep the page open while it works: phones pause web pages in the background.
   On a synthetic 100-second practice set the scan found all 21 strokes. The accurate model then
   ran on about half the frames, and contact and shot type came out the same as one full pass.
+  Reference clips in the Pro library are tracked frame by frame and can be up to 10 minutes.
 - **Starter references.** One tap adds 94 skilled-player strokes (skeletons only) for every shot
   except slice, side-on, from behind and from the front, built from two openly licensed research
   datasets (see "Data" below).
 - **Pro library.** Add reference strokes from pro footage you have the right to use, or your own
-  demonstrations. "Save as pro reference" turns any analyzed stroke into a reference.
+  demonstrations. "Save as pro reference" turns any analyzed stroke into a reference. **Play** on a library card shows the reference on its own, as full video frames when it was
+  imported from a clip, with a **Skeleton on/off** toggle (also in the comparison). References made
+  from keypoint files or the starter set have no video and are marked "Skeleton only".
 - **Bulk import.** Choose a whole folder (desktop) or several clips at once (phones too). Each clip
   gives one reference, its strongest stroke. With Auto-detect, folder or file names such as
   `forehand`, `backhand2hands`, `backhand_slice`, `volley`, `serve` or `smash` set the shot;
