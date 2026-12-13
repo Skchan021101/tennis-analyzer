@@ -1,7 +1,7 @@
 import { SHOTS, SHOT_BY_ID, VIEWS, AUTO, METRICS, shotFromName } from './shots.js';
 import * as A from './analysis.js';
 import { createEstimator } from './pose.js';
-import { openVideo, processClip, extractFrames, bitmapsToBlobs, blobsToBitmaps, LiveSession } from './capture.js';
+import { openVideo, processClip, extractFrames, MAX_CLIP_SECONDS, MAX_CLIP_TEXT, bitmapsToBlobs, blobsToBitmaps, LiveSession } from './capture.js';
 import * as store from './store.js';
 import { StrokeViewer } from './viewer.js';
 import { makeDemoSamples, DEMO_SIZE } from './demo.js';
@@ -434,54 +434,108 @@ $('contact-show').addEventListener('click', () => viewer.jumpTo('contact'));
 let clipAbort = null;
 $('progress-cancel').addEventListener('click', () => clipAbort?.abort());
 
+// Long clips are tracked in chunks: strokes appear in the strip as they are
+// found and can be opened while the rest of the clip is still processing.
+// Cancel keeps the strokes found so far.
+function dropClip() {
+  clipAbort?.abort();
+  clipAbort = null;
+  if (state.clip?.video) URL.revokeObjectURL(state.clip.video.src);
+  state.clip = null;
+}
+
 async function analyzeClipFile(file) {
   stopLive();
+  dropClip();
   showMessage($('analyze-message'), '');
   $('stroke-strip').hidden = true;
-  clipAbort = new AbortController();
+  const abort = new AbortController();
+  clipAbort = abort;
+  const active = () => clipAbort === abort; // false once replaced by another clip, the camera or a saved session
   const timeScale = +$('slowmo').value || 1;
+  const opts = { hand: state.hand, shot: state.shot, view: state.view };
+  let clip = null;
   try {
     setProgress('', 'Loading the pose model…', 0);
     const est = await getEstimator('thunder', (t) => setProgress('', t, 0));
     setProgress('', 'Opening the clip…', 0);
     const video = await openVideo(file);
-    if (video.duration > 90) throw new Error('That clip is longer than 90 seconds. Trim it to the strokes you want analyzed.');
-    const res = await processClip(video, est, {
-      fps: 30, timeScale, signal: clipAbort.signal,
-      onProgress: (i, n) => setProgress('', `Tracking the player: frame ${i} of ${n}`, i / n),
-    });
-    let strokes = A.detectStrokes(res.seq, { hand: state.hand, shot: state.shot, view: state.view });
-    if (!strokes.length) strokes = A.detectStrokes(res.seq, { hand: state.hand, shot: state.shot, view: state.view, sensitivity: 2.5, relative: 0.3 });
-    hideProgress('');
-    if (state.clip?.video) URL.revokeObjectURL(state.clip.video.src);
-    const items = strokes.map((contact) => {
-      const full = A.cutStroke(res.seq, contact, 'auto');
-      return { contact, full, detected: A.detectShot(full, { hand: state.hand, view: state.view }) };
-    });
-    state.clip = { video, ...res, strokes, items, timeScale };
-    if (!strokes.length) {
-      showMessage($('analyze-message'), 'No swing was found in this clip. Check that the whole body is in the frame, the "Plays" setting matches the student, and the clip includes the full stroke.', 'error');
+    if (video.duration > MAX_CLIP_SECONDS) {
+      URL.revokeObjectURL(video.src);
+      throw new Error(`That clip is longer than ${MAX_CLIP_TEXT}. Trim it to the strokes you want analyzed.`);
+    }
+    if (abort.signal.aborted) {
+      URL.revokeObjectURL(video.src);
+      if (active()) hideProgress('');
       return;
     }
-    $('stroke-strip-label').textContent = strokes.length === 1 ? '1 stroke found' : `${strokes.length} strokes found`;
-    $('stroke-chips').classList.remove('scroll');
-    $('stroke-chips').innerHTML = items.map((it, i) => `<button type="button" class="chip" data-i="${i}" aria-pressed="${i === 0}">${i + 1} · ${state.shot === 'auto' ? `${esc(SHOT_BY_ID[it.detected.shot].short)} · ` : ''}${fmtTime(it.contact / res.seq.fps + res.seq.t0)}</button>`).join('');
-    $('stroke-strip').hidden = false;
-    await selectClipStroke(0);
-  } catch (e) {
+    clip = { video, timeScale, opts, strokes: [], items: [], selected: -1, processing: true };
+    state.clip = clip;
+    const started = performance.now();
+    const res = await processClip(video, est, {
+      fps: 30, timeScale, signal: abort.signal,
+      onProgress: (i, n) => active() && setProgress('', `Tracking the player: frame ${i} of ${n}${eta(started, i, n)}`, i / n),
+      onChunk: (partial) => { if (active()) updateClipStrokes(clip, partial, false); },
+    });
+    if (!active()) return;
     hideProgress('');
-    if (e.name !== 'AbortError') showMessage($('analyze-message'), e.message || String(e), 'error');
+    updateClipStrokes(clip, res, true);
+  } catch (e) {
+    if (!active()) return;
+    hideProgress('');
+    if (clip) clip.processing = false;
+    if (e.name === 'AbortError') {
+      // Cancel keeps the strokes in the part that was tracked.
+      if (clip && e.partial) updateClipStrokes(clip, e.partial, true, ' before you stopped');
+      return;
+    }
+    showMessage($('analyze-message'), e.message || String(e), 'error');
   }
+}
+
+function eta(started, i, n) {
+  const elapsed = (performance.now() - started) / 1000;
+  if (i < 30 || elapsed < 5) return '';
+  const left = (elapsed / i) * (n - i);
+  return left >= 90 ? ` · about ${Math.round(left / 60)} min left` : left >= 15 ? ` · about ${Math.round(left / 5) * 5} s left` : '';
+}
+
+function updateClipStrokes(clip, res, final, finalNote = '') {
+  Object.assign(clip, { seq: res.seq, width: res.width, height: res.height, videoTime: res.videoTime });
+  clip.strokes = A.progressiveStrokes(res.seq, clip.opts, clip.strokes, { final });
+  for (let i = clip.items.length; i < clip.strokes.length; i++) {
+    const contact = clip.strokes[i];
+    const full = A.cutStroke(res.seq, contact, 'auto');
+    clip.items.push({ contact, full, detected: A.detectShot(full, { hand: clip.opts.hand, view: clip.opts.view }) });
+  }
+  if (final) clip.processing = false;
+  if (!clip.items.length) {
+    if (final && !finalNote) showMessage($('analyze-message'), 'No swing was found in this clip. Check that the whole body is in the frame, the "Plays" setting matches the student, and the clip includes the full stroke.', 'error');
+    return;
+  }
+  renderClipChips(clip, final ? finalNote : ' so far…');
+  if (clip.selected < 0) selectClipStroke(0).catch((e) => showMessage($('analyze-message'), e.message || String(e), 'error'));
+}
+
+function renderClipChips(clip, suffix = '') {
+  const n = clip.items.length;
+  $('stroke-strip-label').textContent = `${n === 1 ? '1 stroke' : `${n} strokes`} found${suffix}`;
+  $('stroke-chips').classList.toggle('scroll', n > 12);
+  $('stroke-chips').innerHTML = clip.items.map((it, i) => `<button type="button" class="chip" data-i="${i}" aria-pressed="${i === clip.selected}">${i + 1} · ${clip.opts.shot === 'auto' ? `${esc(SHOT_BY_ID[it.detected.shot].short)} · ` : ''}${fmtTime(it.contact / clip.seq.fps + clip.seq.t0)}</button>`).join('');
+  $('stroke-strip').hidden = false;
 }
 
 async function selectClipStroke(i) {
   const clip = state.clip;
-  if (!clip) return;
+  if (!clip?.items[i]) return;
+  clip.selected = i;
   $('stroke-chips').querySelectorAll('.chip').forEach((b) => b.setAttribute('aria-pressed', String(+b.dataset.i === i)));
   const { full } = clip.items[i];
-  setProgress('', 'Preparing frames…', 0.5);
+  // While the clip is still being tracked the progress bar shows that instead.
+  if (!clip.processing) setProgress('', 'Preparing frames…', 0.5);
   const images = await extractFrames(clip.video, full.frames.map((_, k) => clip.videoTime(full.offset + k)));
-  hideProgress('');
+  if (!clip.processing) hideProgress('');
+  if (state.clip !== clip || clip.selected !== i) { images.forEach((b) => b.close?.()); return; }
   releaseCurrent();
   state.current = buildCurrent('clip', full, images, clip.width, clip.height);
   await renderCurrent();
@@ -518,7 +572,7 @@ async function startLive() {
     return;
   }
   if (state.live) return;
-  state.clip = null;
+  dropClip();
   if (!state.liveStrokes.length) state.liveTally = {};
   renderTally();
   if (state.liveStrokes.length) renderLiveChips(state.current?.liveIndex ?? -1);
@@ -965,7 +1019,8 @@ async function openSession(rec) {
   if (!rec?.stroke) return;
   stopLive();
   releaseCurrent();
-  state.clip = null;
+  dropClip();
+  hideProgress('');
   $('stroke-strip').hidden = true;
   // Analyse it as it was recorded: same camera angle and hand.
   state.view = rec.view || state.view;
@@ -1037,7 +1092,7 @@ $('ref-input').addEventListener('change', async (e) => {
     setProgress('ref-', 'Loading the pose model…', 0);
     const est = await getEstimator('thunder', (t) => setProgress('ref-', t, 0));
     const video = await openVideo(file);
-    if (video.duration > 90) throw new Error('That clip is longer than 90 seconds. Trim it to the strokes you want.');
+    if (video.duration > MAX_CLIP_SECONDS) throw new Error(`That clip is longer than ${MAX_CLIP_TEXT}. Trim it to the strokes you want.`);
     const res = await processClip(video, est, {
       fps: 30, timeScale, signal: refAbort.signal,
       onProgress: (i, n) => setProgress('ref-', `Tracking the player: frame ${i} of ${n}`, i / n),
@@ -1265,7 +1320,7 @@ async function importClip(file, filePath, opts, est, signal, onProgress) {
   if (named === 'unsupported') return { status: 'skip', text: 'Forehand slice isn\'t analyzed' };
   const video = await openVideo(file);
   try {
-    if (video.duration > 90) return { status: 'skip', text: 'Longer than 90 s' };
+    if (video.duration > MAX_CLIP_SECONDS) return { status: 'skip', text: `Longer than ${MAX_CLIP_TEXT}` };
     const res = await processClip(video, est, { fps: 30, timeScale: opts.timeScale, signal, onProgress });
     const hint = named || 'auto';
     let contacts = A.detectStrokes(res.seq, { hand: opts.hand, shot: hint, view: opts.view });
