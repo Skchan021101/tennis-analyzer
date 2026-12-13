@@ -236,6 +236,14 @@ The measurements are 2D, taken from one camera:
   starter strokes, moving contact by up to 3 frames used to change the direction on 20 of 59
   strokes and now changes none. The shot recogniser keeps the side-on reading for its inputs, so
   its models and the accuracies above are unchanged.
+- The end of the take-back is the hand furthest back along that swing direction. From behind or
+  in front, a full unit turn can take the shoulders past side-on and put the racquet on the
+  other side of the picture, so that reading lands just before contact (a forward swing of a frame
+  or two, which no stroke has). When it is under 0.1 s and the hand travels at least one torso
+  length across the picture, the app uses the frame in the second before contact where the hand is
+  furthest from where it meets the ball. On a real student forehand filmed from behind this moved
+  the take-back from 1 frame to 12 frames before contact (swing time 0.03 s to 0.40 s, matching the
+  video); none of the starter strokes changes.
 - Left-handers are compared hitting arm to hitting arm.
 - Angle-dependent numbers (contact in front, shoulder rotation, trunk lean) only mean something
   against a reference filmed from the same angle.

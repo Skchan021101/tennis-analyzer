@@ -8,7 +8,7 @@ import { makeDemoSamples, DEMO_SIZE } from './demo.js';
 import { isKeypointCsv, refsFromKeypointFiles } from './prokeypoints.js';
 import { summarizeSession, planFrames, SESSION_LIMITS } from './session.js';
 
-const APP_VERSION = 'Version 9 · session review';
+const APP_VERSION = 'Version 10 · take-back from behind';
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const viewName = (id) => VIEWS.find((v) => v.id === id)?.name || id;
