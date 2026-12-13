@@ -386,6 +386,28 @@ export function strokeDirection(frames, { hand = 'R', shot = 'forehand', view = 
   return swingDirection(frames, handIdx(hand).wri, contact);
 }
 
+// End of the take-back seen from behind or in front, when the usual reading
+// (hand furthest back along the swing direction) fails: the frame, in the
+// second before contact, where the hitting hand is furthest from where it
+// meets the ball (both relative to the hips). From these angles where the
+// racquet goes depends on the unit turn: a full turn takes the shoulders past
+// side-on and puts the racquet on the other side of the body. Only used when
+// the hand clearly travels across the picture; when the take-back goes mostly
+// towards or away from the camera there is no clear furthest point.
+export const TAKEBACK_WINDOW = 1.0; // seconds before contact
+export const MIN_FORWARD_SWING = 0.1; // seconds; a take-back ending closer to contact is a misreading
+export const TAKEBACK_REACH = 1.0; // torso lengths the hand must travel for the fallback to apply
+function takebackFromContact(canon, conf, contact, fps) {
+  const at = canon[contact][C.hitWri];
+  let prep = Math.max(0, contact - 1), reach = 0;
+  for (let i = Math.max(0, contact - Math.round(TAKEBACK_WINDOW * fps)); i <= contact - 1; i++) {
+    if (conf[i][C.hitWri] < SEEN_FAST) continue;
+    const d = dist(canon[i][C.hitWri], at);
+    if (d > reach) { reach = d; prep = i; }
+  }
+  return { prep, reach };
+}
+
 // ---------- events & metrics ----------
 // Checkpoints that a single camera can't measure from this angle. From the
 // front or behind, the swing toward the net runs along the camera's line of
@@ -463,6 +485,14 @@ export function analyzeStroke(stroke, { shot, hand = 'R', timeScale = 1, view = 
     for (let i = 0; i <= contact - 1; i++) {
       const x = canon[i][C.hitWri][0];
       if (x < best) { best = x; prep = i; }
+    }
+    // From behind or in front, a full unit turn can put the racquet on the
+    // side the swing direction calls "forward", so the hand furthest back
+    // lands just before contact. No forward swing is that short: use the
+    // hand furthest from contact instead.
+    if ((view === 'behind' || view === 'front') && contact - prep <= Math.round(MIN_FORWARD_SWING * fps)) {
+      const far = takebackFromContact(canon, conf, contact, fps);
+      if (far.reach >= TAKEBACK_REACH) prep = far.prep;
     }
   }
   prep = clamp(prep, 0, contact - 1);
