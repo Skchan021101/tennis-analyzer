@@ -76,3 +76,21 @@ test('starter strokes from behind and in front keep their take-back', () => {
     assert.equal(an.events.prep, Math.min(expect, an.events.contact - 1), r.id);
   }
 });
+
+test('from behind or in front, an unclear take-back leaves forward swing time out instead of reporting an impossible one', () => {
+  const refs = JSON.parse(fs.readFileSync(new URL('../library/starter.json', import.meta.url))).refs
+    .filter((r) => r.view !== 'side' && !['serve', 'overhead'].includes(r.shot));
+  let hidden = 0;
+  for (const r of refs) {
+    const an = A.analyzeStroke({ frames: r.frames, fps: r.fps, contact: r.contact }, r);
+    const gap = an.events.contact - an.events.prep;
+    if (gap <= Math.round(A.MIN_FORWARD_SWING * r.fps)) { assert.equal(an.metrics.swingTime, null, r.id); hidden++; }
+    else assert.ok(an.metrics.swingTime > A.MIN_FORWARD_SWING, r.id);
+  }
+  assert.ok(hidden > 0);
+  // Side-on keeps reporting it.
+  const side = JSON.parse(fs.readFileSync(new URL('../library/starter.json', import.meta.url))).refs.filter((r) => r.view === 'side' && r.shot === 'forehand');
+  for (const r of side) assert.notEqual(A.analyzeStroke({ frames: r.frames, fps: r.fps, contact: r.contact }, r).metrics.swingTime, null, r.id);
+  // The full unit turn has a clear take-back, so it keeps its swing time.
+  assert.ok(A.analyzeStroke({ frames: fullTurnForehand(), fps: FPS, contact: CONTACT }, { shot: 'forehand', hand: 'R', view: 'behind' }).metrics.swingTime > 0.2);
+});

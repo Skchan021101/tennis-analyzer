@@ -501,6 +501,7 @@ export function analyzeStroke(stroke, { shot, hand = 'R', timeScale = 1, view = 
 
   // End of preparation.
   let prep = 0;
+  let prepUnclear = false; // take-back end can't be told from this angle
   if (cfg.prep === 'trophy') {
     // Trophy position: the tossing (or pointing) hand at its highest before
     // the swing; visible from any angle. Deepest knee bend as a fallback.
@@ -531,6 +532,9 @@ export function analyzeStroke(stroke, { shot, hand = 'R', timeScale = 1, view = 
     if ((view === 'behind' || view === 'front') && contact - prep <= Math.round(MIN_FORWARD_SWING * fps)) {
       const far = takebackFromContact(canon, conf, contact, fps);
       if (far.reach >= TAKEBACK_REACH) prep = far.prep;
+      // Otherwise the take-back went mostly towards or away from the camera,
+      // so its end isn't visible: don't report a forward swing time.
+      else prepUnclear = true;
     }
   }
   prep = clamp(prep, 0, contact - 1);
@@ -572,7 +576,7 @@ export function analyzeStroke(stroke, { shot, hand = 'R', timeScale = 1, view = 
     shoulderTurn: maxW > 0 ? (100 * (maxW - minW)) / maxW : NaN,
     trunkTilt: trunk(pc),
     stance: seen(contact, ['hitAnk', 'offAnk']) ? within(dist(pc[C.hitAnk], pc[C.offAnk]), 0, 4) : NaN,
-    swingTime: armHidden ? NaN : (contact - prep) / fps / timeScale,
+    swingTime: armHidden || prepUnclear ? NaN : (contact - prep) / fps / timeScale,
     wristSpeed: armHidden ? NaN : vPeak * timeScale,
     tossArm: seen(prep, ['offWri']) ? within(canon[prep][C.offWri][1], -2, 3.6) : NaN,
   };

@@ -7,12 +7,14 @@ import { StrokeViewer } from './viewer.js';
 import { makeDemoSamples, DEMO_SIZE } from './demo.js';
 import { isKeypointCsv, refsFromKeypointFiles } from './prokeypoints.js';
 import { summarizeSession, planFrames, SESSION_LIMITS } from './session.js';
+import { LONG_CLIP, MAX_CLIP, SCAN, MEASURE_FPS, strokeSpan, planWindows, confirmStrokes, secondsLeft, fmtLeft } from './longclip.js';
 
-const APP_VERSION = 'Version 10 · take-back from behind';
+const APP_VERSION = 'Version 11 · session tracker for long clips';
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const viewName = (id) => VIEWS.find((v) => v.id === id)?.name || id;
 const fmtTime = (s) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
+const fmtClock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 const fmtDate = (ms) => new Date(ms).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
 // ---------- preferences (per device) ----------
@@ -98,6 +100,7 @@ function buildSetup() {
     state.hand = r.value; prefs.hand = state.hand; savePrefs();
     if (state.live) state.live.config.hand = state.hand;
     const c = state.current;
+    rescoreSession();
     if (c && c.source !== 'demo') {
       c.detected = A.detectShot(c.full.stroke, { hand: state.hand, view: state.view });
       setCurrentShot(state.shot === 'auto' && !c.manualShot ? c.detected.shot : c.shot);
@@ -108,6 +111,7 @@ function buildSetup() {
     if (state.live) state.live.config.view = state.view;
     // The shot recogniser depends on the camera angle, so re-check the stroke on screen.
     const c = state.current;
+    rescoreSession();
     if (c && c.source !== 'demo') {
       c.detected = A.detectShot(c.full.stroke, { hand: state.hand, view: state.view });
       setCurrentShot(state.shot === 'auto' && !c.manualShot ? c.detected.shot : c.shot);
@@ -118,6 +122,7 @@ function buildSetup() {
     if (shot) prefs.refByShot = { ...(prefs.refByShot || {}), [shot]: e.target.value || 'none' };
     savePrefs();
     if (state.current) state.current.vs = null; // choosing a reference leaves the best-vs-weakest view
+    rescoreSession({ redetect: false });
     renderCurrent();
   });
   $('student-name').addEventListener('input', (e) => { state.student = e.target.value.trim(); prefs.student = state.student; savePrefs(); });
@@ -149,6 +154,49 @@ function closestRef(analysis, shot) {
     if (cmp.score != null && (!best || cmp.score > best.score)) best = { ref, score: cmp.score };
   }
   return best?.ref || null;
+}
+
+// The reference a stroke of this shot is scored against: the one chosen for
+// the shot (as the reference menu picks it), or the closest match.
+function refForShot(analysis, shot) {
+  const refs = refsForShot(shot);
+  const pref = prefs.refByShot?.[shot];
+  if (pref === 'none') return null;
+  const chosen = pref && pref !== BEST ? refs.find((r) => r.id === pref) : null;
+  if (chosen) return chosen;
+  return refs.length > 1 ? closestRef(analysis, shot) : refs[0] || null;
+}
+
+// The session entry (live or clip stroke) a result belongs to, if any.
+const sessionEntry = (c) => (c ? state.liveStrokes.find((x) => x.current === c) || null : null);
+
+// Score a session stroke without showing it, for the session review.
+function scoreEntry(e) {
+  const c = e.current;
+  if (!c) return;
+  const ref = refForShot(c.analysis, c.shot);
+  const res = A.evaluate(c.analysis.metrics, ref ? refAnalysis(ref).metrics : null, c.shot, 'the reference', state.view);
+  const cmp = ref ? A.compareStrokes(c.analysis, refAnalysis(ref)) : null;
+  e.score = cmp?.score ?? null;
+  e.onTarget = res.onTarget;
+  e.rated = res.rated;
+  e.shot = c.shot;
+}
+
+// After the hand, camera angle or references change: check every stroke of
+// the session again (the one on screen is redone by renderCurrent).
+function rescoreSession({ redetect = true } = {}) {
+  for (const e of state.liveStrokes) {
+    const c = e.current;
+    if (!c || c === state.current) continue;
+    if (redetect) {
+      c.detected = A.detectShot(c.full.stroke, { hand: state.hand, view: state.view });
+      applyShot(c, state.shot === 'auto' && !c.manualShot ? c.detected.shot : c.shot);
+    }
+    scoreEntry(e);
+  }
+  renderSessionReview();
+  if (state.liveStrokes.length) renderLiveChips(state.liveStrokes.findIndex((e) => e.current && e.current === state.current));
 }
 
 // The shot being worked on: the one on screen, else the chosen one (null
@@ -224,6 +272,7 @@ async function reloadData() {
   state.refs = await store.getAll('refs');
   state.sessions = await store.getAll('sessions');
   refreshSetup();
+  rescoreSession({ redetect: false });
 }
 
 // ---------- current result ----------
@@ -314,7 +363,7 @@ async function renderCurrent() {
   $('save-session').hidden = isDemo || c.source === 'history';
   $('keep-video-row').hidden = isDemo || c.source === 'history' || !c.full?.images?.length;
   $('save-as-ref').hidden = isDemo;
-  $('discard-stroke').hidden = c.source !== 'live';
+  $('discard-stroke').hidden = !sessionEntry(c);
   $('save-ref-form').hidden = true;
   document.querySelector('.result .contact-adjust').hidden = isDemo;
 
@@ -342,7 +391,8 @@ async function renderCurrent() {
     ring.setAttribute('aria-label', `${evalRes.onTarget} of ${evalRes.rated} checkpoints on target`);
   }
   const auto = !isDemo && state.shot === 'auto' && !c.manualShot; // not after a manual fix or for a saved stroke
-  $('result-eyebrow').textContent = `${studentLabel} · ${c.source === 'live' ? 'Live' : isDemo ? 'Example' : c.source === 'history' ? 'Saved' : 'Clip'} · ${c.source === 'history' ? fmtDate(c.createdAt) : new Date(c.createdAt).toLocaleTimeString(undefined, { timeStyle: 'short' })}${auto ? ' · Shot detected automatically' : ''}`;
+  const when = c.source === 'history' ? fmtDate(c.createdAt) : c.clipAt != null ? `${fmtTime(c.clipAt)} into the clip` : new Date(c.createdAt).toLocaleTimeString(undefined, { timeStyle: 'short' });
+  $('result-eyebrow').textContent = `${studentLabel} · ${c.source === 'live' ? 'Live' : isDemo ? 'Example' : c.source === 'history' ? 'Saved' : 'Clip'} · ${when}${auto ? ' · Shot detected automatically' : ''}`;
   $('result-title').textContent = cfg.name;
   let sub = cmp ? `Match with ${refData.label}` : `Checked against guide ranges. Add a ${cfg.name.toLowerCase()} reference in the Pro library for a match score.`;
   // When the recogniser isn't sure, offer its two best guesses as one-tap fixes.
@@ -387,11 +437,11 @@ async function renderCurrent() {
 
   viewer.setData({ student: studentSide, ref: refData, phases: cfg.phases });
 
-  // Remember how each live stroke scored, for the session review. Not while it
-  // is compared with the student's own best, which isn't a match with a pro.
-  if (c.source === 'live' && !c.vs) {
-    const e = state.liveStrokes.find((x) => x.current === c);
-    if (e) { e.score = cmp?.score ?? null; e.onTarget = evalRes.onTarget; e.rated = evalRes.rated; e.shot = c.shot; }
+  // Remember how each session stroke scored, for the session review. Not while
+  // it is compared with the student's own best, which isn't a match with a pro.
+  const entry = !c.vs && sessionEntry(c);
+  if (entry) {
+    entry.score = cmp?.score ?? null; entry.onTarget = evalRes.onTarget; entry.rated = evalRes.rated; entry.shot = c.shot;
     renderSessionReview();
   }
 }
@@ -431,121 +481,147 @@ $('contact-next').addEventListener('click', () => nudgeContact(1));
 $('contact-show').addEventListener('click', () => viewer.jumpTo('contact'));
 
 // ---------- clip analysis ----------
+// Every stroke found in a clip joins the session list (the same one the live
+// camera fills), so a whole practice set gets a session review: every stroke
+// with its shot and score, best and weakest per shot, and wrong ones removed
+// or corrected. Clips longer than LONG_CLIP are tracked in two passes (see
+// longclip.js) so a long set doesn't take hours.
 let clipAbort = null;
 $('progress-cancel').addEventListener('click', () => clipAbort?.abort());
 
-// Long clips are tracked in chunks: strokes appear in the strip as they are
-// found and can be opened while the rest of the clip is still processing.
-// Cancel keeps the strokes found so far.
+// Cancel keeps the strokes measured so far.
+// Stop a clip that is still being tracked: another clip, the camera or a saved
+// stroke replaces it. The session already on screen stays until then.
 function dropClip() {
   clipAbort?.abort();
   clipAbort = null;
-  if (state.clip?.video) URL.revokeObjectURL(state.clip.video.src);
-  state.clip = null;
 }
 
 async function analyzeClipFile(file) {
   stopLive();
   dropClip();
   showMessage($('analyze-message'), '');
-  $('stroke-strip').hidden = true;
   const abort = new AbortController();
   clipAbort = abort;
-  const active = () => clipAbort === abort; // false once replaced by another clip, the camera or a saved session
+  const signal = abort.signal;
+  const active = () => clipAbort === abort; // false once replaced by another clip, the camera or a saved stroke
   const timeScale = +$('slowmo').value || 1;
-  const opts = { hand: state.hand, shot: state.shot, view: state.view };
-  let clip = null;
+  // Tracking a long clip takes minutes: keep the screen on meanwhile.
+  let wake = null;
+  try { wake = await navigator.wakeLock?.request('screen'); } catch { wake = null; }
+  let video = null;
+  $('progress-hint').hidden = true;
   try {
-    setProgress('', 'Loading the pose model…', 0);
-    const est = await getEstimator('thunder', (t) => setProgress('', t, 0));
     setProgress('', 'Opening the clip…', 0);
-    const video = await openVideo(file);
-    if (video.duration > MAX_CLIP_SECONDS) {
-      URL.revokeObjectURL(video.src);
-      throw new Error(`That clip is longer than ${MAX_CLIP_TEXT}. Trim it to the strokes you want analyzed.`);
-    }
-    if (abort.signal.aborted) {
-      URL.revokeObjectURL(video.src);
-      if (active()) hideProgress('');
+    video = await openVideo(file);
+    if (video.duration > MAX_CLIP) throw new Error(`That clip is ${Math.round(video.duration / 60)} minutes long. Clips up to ${MAX_CLIP / 60} minutes can be analyzed: trim it or split it into parts.`);
+    const opts = { hand: state.hand, shot: state.shot, view: state.view };
+    const long = video.duration / timeScale > LONG_CLIP;
+    const found = long ? await trackLongClip(video, timeScale, opts, signal) : await trackShortClip(video, timeScale, opts, signal);
+    if (!active()) { URL.revokeObjectURL(video.src); return; }
+    clipAbort = null;
+    hideProgress('');
+    releaseCurrent(); // a clip starts a new session
+    state.current = null;
+    state.clip = { video, duration: video.duration / timeScale, long };
+    video = null; // kept for the session's frames
+    if (found.stopped) showMessage($('analyze-message'), `Stopped: ${found.strokes.length === 1 ? '1 stroke was' : `${found.strokes.length} strokes were`} measured before you stopped.`, 'ok');
+    if (!found.strokes.length) {
+      $('result').hidden = true;
+      $('stroke-strip').hidden = true;
+      if (!found.stopped) showMessage($('analyze-message'), 'No swing was found in this clip. Check that the whole body is in the frame, the "Plays" setting matches the student, and the clip includes the full stroke.', 'error');
       return;
     }
-    clip = { video, timeScale, opts, strokes: [], items: [], selected: -1, processing: true };
-    state.clip = clip;
-    const started = performance.now();
-    const res = await processClip(video, est, {
-      fps: 30, timeScale, signal: abort.signal,
-      onProgress: (i, n) => active() && setProgress('', `Tracking the player: frame ${i} of ${n}${eta(started, i, n)}`, i / n),
-      onChunk: (partial) => { if (active()) updateClipStrokes(clip, partial, false); },
-    });
-    if (!active()) return;
-    hideProgress('');
-    updateClipStrokes(clip, res, true);
+    const now = Date.now();
+    state.liveStrokes = found.strokes.map((s) => ({ full: s.full, bitmaps: null, width: found.width, height: found.height, createdAt: now, owner: null, times: s.times, at: s.at }));
+    for (const e of state.liveStrokes) {
+      e.current = buildCurrent('clip', e.full, null, e.width, e.height, { createdAt: now, clipAt: e.at });
+      scoreEntry(e);
+    }
+    renderSessionReview();
+    await selectLiveStroke(0);
+    if (long && found.strokes.length > 1) $('session-review').scrollIntoView({ behavior: 'smooth', block: 'start' });
   } catch (e) {
+    if (video) URL.revokeObjectURL(video.src);
     if (!active()) return;
+    clipAbort = null;
     hideProgress('');
-    if (clip) clip.processing = false;
-    if (e.name === 'AbortError') {
-      // Cancel keeps the strokes in the part that was tracked.
-      if (clip && e.partial) updateClipStrokes(clip, e.partial, true, ' before you stopped');
-      return;
+    if (e.name !== 'AbortError') showMessage($('analyze-message'), e.message || String(e), 'error');
+  } finally {
+    try { await wake?.release(); } catch { /* ignore */ }
+  }
+}
+
+function clipStroke(res, contact) {
+  const full = A.cutStroke(res.seq, contact, 'auto');
+  return { full, at: res.seq.t0 + contact / res.seq.fps, times: full.frames.map((_, k) => res.videoTime(full.offset + k)) };
+}
+
+// Short clips: the accurate model on every frame.
+async function trackShortClip(video, timeScale, opts, signal) {
+  const est = await getEstimator('thunder', (t) => setProgress('', t, 0));
+  const t0 = performance.now();
+  let res, stopped = false;
+  try {
+    res = await processClip(video, est, {
+      fps: MEASURE_FPS, timeScale, signal,
+      onProgress: (i, n) => setProgress('', `Tracking the player: frame ${i} of ${n}${n >= 300 ? ` · ${fmtLeft(secondsLeft((performance.now() - t0) / 1000, i, n))}` : ''}`, i / n),
+    });
+  } catch (e) {
+    // Cancel keeps the strokes in the part that was tracked.
+    if (e.name !== 'AbortError' || !e.partial || clipAbort?.signal !== signal) throw e;
+    res = e.partial;
+    stopped = true;
+  }
+  let contacts = A.detectStrokes(res.seq, opts);
+  if (!contacts.length) contacts = A.detectStrokes(res.seq, { ...opts, sensitivity: 2.5, relative: 0.3 });
+  return { width: res.width, height: res.height, strokes: contacts.map((c) => clipStroke(res, c)), stopped };
+}
+
+// Long clips: scan the whole clip with the fast model to find the swings,
+// then measure a short window around each one with the accurate model.
+async function trackLongClip(video, timeScale, opts, signal) {
+  setProgress('', 'Loading the pose models…', 0);
+  $('progress-hint').hidden = false;
+  const fast = await getEstimator('lightning', (t) => setProgress('', t, 0));
+  const accurate = await getEstimator('thunder', (t) => setProgress('', t, 0));
+  const len = video.duration / timeScale;
+  let t0 = performance.now();
+  const scan = await processClip(video, fast, {
+    fps: SCAN.fps, timeScale, signal,
+    onProgress: (i, n) => setProgress('', `Step 1 of 2 · finding the strokes: ${fmtClock(Math.min(len, (i / n) * len))} of ${fmtClock(len)} · ${fmtLeft(secondsLeft((performance.now() - t0) / 1000, i, n))}`, i / n),
+  });
+  // Each swing's window: long for a serve or overhead, shorter for the rest.
+  const spans = A.detectStrokes(scan.seq, { ...opts, sensitivity: SCAN.sensitivity, relative: SCAN.relative }).map((i) => {
+    const guess = opts.shot === 'auto' ? A.detectShot(A.cutStroke(scan.seq, i, 'auto'), { hand: opts.hand, view: opts.view }) : null;
+    return { t: scan.seq.t0 + i / scan.seq.fps, ...strokeSpan(SHOTS, opts.shot, guess) };
+  });
+  const hits = spans.map((x) => x.t);
+  const windows = planWindows(spans, { duration: len });
+  const total = windows.reduce((t, w) => t + Math.max(1, Math.floor((w.end - w.start) * MEASURE_FPS)), 0);
+  let done = 0, measured = 0;
+  t0 = performance.now();
+  const strokes = [];
+  for (const w of windows) {
+    let res;
+    try {
+      res = await processClip(video, accurate, {
+        fps: MEASURE_FPS, timeScale, signal, start: w.start * timeScale, end: w.end * timeScale,
+        onProgress: (i) => setProgress('', `Step 2 of 2 · measuring stroke ${Math.min(hits.length, measured + 1)} of ${hits.length} · ${fmtLeft(secondsLeft((performance.now() - t0) / 1000, done + i, total))}`, (done + i) / total),
+      });
+    } catch (e) {
+      // Cancel keeps the strokes measured so far (a clip replacing this one doesn't).
+      if (e.name === 'AbortError' && clipAbort?.signal === signal && strokes.length) return { width: scan.width, height: scan.height, strokes, stopped: true };
+      throw e;
     }
-    showMessage($('analyze-message'), e.message || String(e), 'error');
+    done += Math.max(1, Math.floor((w.end - w.start) * MEASURE_FPS));
+    measured += w.hits.length;
+    const timeOf = (i) => res.seq.t0 + i / res.seq.fps;
+    const contacts = confirmStrokes(w.hits, (o) => A.detectStrokes(res.seq, { ...opts, ...o }), timeOf);
+    strokes.push(...contacts.map((c) => clipStroke(res, c)));
   }
+  return { width: scan.width, height: scan.height, strokes };
 }
-
-function eta(started, i, n) {
-  const elapsed = (performance.now() - started) / 1000;
-  if (i < 30 || elapsed < 5) return '';
-  const left = (elapsed / i) * (n - i);
-  return left >= 90 ? ` · about ${Math.round(left / 60)} min left` : left >= 15 ? ` · about ${Math.round(left / 5) * 5} s left` : '';
-}
-
-function updateClipStrokes(clip, res, final, finalNote = '') {
-  Object.assign(clip, { seq: res.seq, width: res.width, height: res.height, videoTime: res.videoTime });
-  clip.strokes = A.progressiveStrokes(res.seq, clip.opts, clip.strokes, { final });
-  for (let i = clip.items.length; i < clip.strokes.length; i++) {
-    const contact = clip.strokes[i];
-    const full = A.cutStroke(res.seq, contact, 'auto');
-    clip.items.push({ contact, full, detected: A.detectShot(full, { hand: clip.opts.hand, view: clip.opts.view }) });
-  }
-  if (final) clip.processing = false;
-  if (!clip.items.length) {
-    if (final && !finalNote) showMessage($('analyze-message'), 'No swing was found in this clip. Check that the whole body is in the frame, the "Plays" setting matches the student, and the clip includes the full stroke.', 'error');
-    return;
-  }
-  renderClipChips(clip, final ? finalNote : ' so far…');
-  if (clip.selected < 0) selectClipStroke(0).catch((e) => showMessage($('analyze-message'), e.message || String(e), 'error'));
-}
-
-function renderClipChips(clip, suffix = '') {
-  const n = clip.items.length;
-  $('stroke-strip-label').textContent = `${n === 1 ? '1 stroke' : `${n} strokes`} found${suffix}`;
-  $('stroke-chips').classList.toggle('scroll', n > 12);
-  $('stroke-chips').innerHTML = clip.items.map((it, i) => `<button type="button" class="chip" data-i="${i}" aria-pressed="${i === clip.selected}">${i + 1} · ${clip.opts.shot === 'auto' ? `${esc(SHOT_BY_ID[it.detected.shot].short)} · ` : ''}${fmtTime(it.contact / clip.seq.fps + clip.seq.t0)}</button>`).join('');
-  $('stroke-strip').hidden = false;
-}
-
-async function selectClipStroke(i) {
-  const clip = state.clip;
-  if (!clip?.items[i]) return;
-  clip.selected = i;
-  $('stroke-chips').querySelectorAll('.chip').forEach((b) => b.setAttribute('aria-pressed', String(+b.dataset.i === i)));
-  const { full } = clip.items[i];
-  // While the clip is still being tracked the progress bar shows that instead.
-  if (!clip.processing) setProgress('', 'Preparing frames…', 0.5);
-  const images = await extractFrames(clip.video, full.frames.map((_, k) => clip.videoTime(full.offset + k)));
-  if (!clip.processing) hideProgress('');
-  if (state.clip !== clip || clip.selected !== i) { images.forEach((b) => b.close?.()); return; }
-  releaseCurrent();
-  state.current = buildCurrent('clip', full, images, clip.width, clip.height);
-  await renderCurrent();
-}
-$('stroke-chips').addEventListener('click', (e) => {
-  const b = e.target.closest('[data-i]');
-  if (!b) return;
-  if (state.clip) selectClipStroke(+b.dataset.i);
-  else selectLiveStroke(+b.dataset.i);
-});
 
 $('clip-input').addEventListener('change', (e) => {
   const f = e.target.files[0];
@@ -553,11 +629,24 @@ $('clip-input').addEventListener('change', (e) => {
   if (f) analyzeClipFile(f);
 });
 
+// Free the stroke on screen and the session it belongs to: opening a saved
+// stroke or a new clip ends the session.
 function releaseCurrent() {
   const c = state.current;
-  if (c && (c.source === 'clip' || c.source === 'history') && c.full?.images) c.full.images.forEach((b) => b.close?.());
-  if (state.liveStrokes.length) releaseLiveStrokes();
+  if (c && c.source === 'history' && c.full?.images) c.full.images.forEach((b) => b.close?.());
+  endSession();
 }
+
+function endSession() {
+  if (state.liveStrokes.length) releaseLiveStrokes();
+  if (state.clip?.video) URL.revokeObjectURL(state.clip.video.src);
+  state.clip = null;
+}
+
+$('stroke-chips').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-i]');
+  if (b) selectLiveStroke(+b.dataset.i);
+});
 
 // ---------- live camera ----------
 let wakeLock = null;
@@ -573,6 +662,11 @@ async function startLive() {
   }
   if (state.live) return;
   dropClip();
+  if (state.clip) { // the camera starts a new session after a clip
+    endSession();
+    state.current = null;
+    $('result').hidden = true;
+  }
   if (!state.liveStrokes.length) state.liveTally = {};
   renderTally();
   if (state.liveStrokes.length) renderLiveChips(state.current?.liveIndex ?? -1);
@@ -630,7 +724,7 @@ function releaseLiveStrokes() {
 
 function renderLiveChips(active) {
   const n = state.liveStrokes.length;
-  $('stroke-strip-label').textContent = `This session · ${n} ${n === 1 ? 'stroke' : 'strokes'}`;
+  $('stroke-strip-label').textContent = `${state.clip ? 'This clip' : 'This session'} · ${n} ${n === 1 ? 'stroke' : 'strokes'}`;
   const chips = $('stroke-chips');
   chips.classList.add('scroll');
   chips.innerHTML = state.liveStrokes.map((x, k) => `<button type="button" class="chip" data-i="${k}" aria-pressed="${k === active}">#${k + 1}${x.current ? ` ${esc(SHOT_BY_ID[x.current.shot].short)}${state.shot === 'auto' && !x.current.manualShot && !x.current.detected.sure ? '?' : ''}` : ''}${x.score != null ? ` <span class="chip-score">${x.score}</span>` : ''}</button>`).join('');
@@ -665,14 +759,27 @@ function dropFrames(e) {
   if (e.current) { e.current.full.images = null; e.current.images = null; }
 }
 
-// Make sure a stroke has ready-to-draw frames (decoding them again if needed).
-async function ensureFrames(e) {
-  if (e.bitmaps || !e.packed) return;
-  try {
-    e.bitmaps = await decodeFrames(e.packed);
-    e.owner = null;
-    if (e.current) { e.current.full.images = e.bitmaps; sliceImages(e.current); }
-  } catch { e.bitmaps = null; }
+// extractFrames takes the clip's video one caller at a time (capture.js).
+const clipFrames = (times) => extractFrames(state.clip.video, times);
+
+// Make sure a stroke has ready-to-draw frames: decoded again from its
+// compressed copy, or for a clip stroke read again from the clip.
+function ensureFrames(e) {
+  if (e.bitmaps) return Promise.resolve();
+  const fromClip = !e.packed && e.times && state.clip?.video;
+  if (!e.packed && !fromClip) return Promise.resolve();
+  if (!e.loading) {
+    e.loading = (async () => {
+      try {
+        const bmps = e.packed ? await decodeFrames(e.packed) : await clipFrames(e.times);
+        if (!state.liveStrokes.includes(e)) { new Set(bmps).forEach((b) => b.close?.()); return; } // session ended meanwhile
+        e.bitmaps = bmps;
+        e.owner = null;
+        if (e.current) { e.current.full.images = e.bitmaps; sliceImages(e.current); }
+      } catch { e.bitmaps = null; }
+    })().finally(() => { e.loading = null; });
+  }
+  return e.loading;
 }
 
 function sessionSummary() {
@@ -696,7 +803,7 @@ async function manageFrames() {
         const e = list[i];
         if (plan.decoded.has(i)) continue;
         if (plan.video.has(i)) {
-          if (e.bitmaps && !e.packed) {
+          if (e.bitmaps && !e.packed && !e.times) { // clip strokes can read the clip again instead
             try { e.packed = await compressFrames(e.bitmaps); } catch { e.packed = null; }
             if (!state.liveStrokes.includes(e)) continue; // session cleared meanwhile
           }
@@ -710,11 +817,16 @@ async function manageFrames() {
 function renderSessionReview() {
   const box = $('session-review');
   const list = state.liveStrokes;
-  if (list.length < 2 || state.clip) { box.hidden = true; return; }
+  if (list.length < 2) { box.hidden = true; return; }
   const sum = sessionSummary();
-  const first = list[0].createdAt, last = list[list.length - 1].createdAt;
-  const mins = Math.max(1, Math.round((last - first) / 60000));
-  $('sr-meta').textContent = `${list.length} strokes · ${mins} min`;
+  if (state.clip) {
+    const d = state.clip.duration;
+    $('sr-meta').textContent = `${list.length} strokes · ${d < 90 ? `${Math.round(d)} s` : `${Math.round(d / 60)} min`} of video`;
+  } else {
+    const first = list[0].createdAt, last = list[list.length - 1].createdAt;
+    const mins = Math.max(1, Math.round((last - first) / 60000));
+    $('sr-meta').textContent = `${list.length} strokes · ${mins} min`;
+  }
   const unit = (g, v) => (g.metric === 'match' ? `${v}` : `${v}%`);
   $('sr-rows').innerHTML = sum.groups.map((g) => {
     const name = SHOT_BY_ID[g.shot]?.name || g.shot;
@@ -726,10 +838,85 @@ function renderSessionReview() {
   }).join('');
   const notes = [];
   if (sum.groups.some((g) => g.metric === 'checkpoints')) notes.push('Shots without a pro reference are ranked by checkpoints on target.');
-  if (list.length > SESSION_LIMITS.video) notes.push(`Strokes older than the last ${SESSION_LIMITS.video} keep the skeleton only, except each shot's best and weakest.`);
+  if (!state.clip && list.length > SESSION_LIMITS.video) notes.push(`Strokes older than the last ${SESSION_LIMITS.video} keep the skeleton only, except each shot's best and weakest.`);
   $('sr-note').textContent = notes.join(' ');
   $('sr-note').hidden = !notes.length;
+  renderStrokeList();
   box.hidden = false;
+}
+
+// Every stroke of the session, to check the shot type, remove a wrong one or
+// open it.
+function renderStrokeList() {
+  const list = state.liveStrokes;
+  $('sr-all-count').textContent = `(${list.length})`;
+  const on = list.findIndex((e) => e.current && e.current === state.current);
+  const options = (sel) => SHOTS.map((s) => `<option value="${s.id}"${s.id === sel ? ' selected' : ''}>${esc(s.name)}</option>`).join('');
+  $('sr-list').innerHTML = list.map((e, i) => {
+    const c = e.current;
+    const when = e.at != null ? fmtTime(e.at) : new Date(e.createdAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    const score = e.score != null ? `Match ${e.score}` : e.rated ? `${e.onTarget}/${e.rated} on target` : '–';
+    const unsure = c && state.shot === 'auto' && !c.manualShot && !c.detected.sure;
+    return `<li class="sr-item${i === on ? ' on' : ''}">
+      <button type="button" class="sr-open" data-sl="open" data-i="${i}" aria-label="Open stroke ${i + 1}"><b>#${i + 1}</b><span class="sr-when">${when}</span><span class="sr-score">${score}</span></button>
+      ${c ? `<select class="sr-shot-pick${unsure ? ' unsure' : ''}" data-sl="shot" data-i="${i}" aria-label="Shot type of stroke ${i + 1}">${options(c.shot)}</select>${unsure ? '<span class="sr-check" title="The shot type is a guess: check it">check</span>' : ''}` : ''}
+      <button type="button" class="btn btn-icon btn-small sr-del" data-sl="del" data-i="${i}" aria-label="Remove stroke ${i + 1}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </li>`;
+  }).join('');
+}
+
+$('sr-list').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-sl]');
+  if (!b) return;
+  const i = +b.dataset.i;
+  if (b.dataset.sl === 'del') removeSessionStroke(i);
+  else selectLiveStroke(i).then(() => $('result').scrollIntoView({ behavior: 'smooth', block: 'start' }));
+});
+$('sr-list').addEventListener('change', (e) => {
+  const sel = e.target.closest('select[data-sl="shot"]');
+  if (sel) fixStrokeShot(+sel.dataset.i, sel.value);
+});
+
+// Correct the shot type of one stroke of the session.
+function fixStrokeShot(i, shot) {
+  const e = state.liveStrokes[i];
+  const c = e?.current;
+  if (!c || !SHOT_BY_ID[shot]) return;
+  c.manualShot = true;
+  applyShot(c, shot);
+  if (e.tallied) {
+    if (state.liveTally[e.tallied]) state.liveTally[e.tallied]--;
+    state.liveTally[shot] = (state.liveTally[shot] || 0) + 1;
+    e.tallied = shot;
+    renderTally();
+  }
+  scoreEntry(e);
+  if (c === state.current) { c.vs = null; renderCurrent(); } else renderSessionReview();
+  renderLiveChips(state.liveStrokes.findIndex((x) => x.current && x.current === state.current));
+}
+
+// Take one stroke out of the session (a wrong detection, a mishit).
+function removeSessionStroke(i) {
+  const gone = state.liveStrokes[i];
+  if (!gone) return;
+  const onScreen = !!gone.current && gone.current === state.current;
+  const comparedWith = !!gone.current && state.current?.vs === gone.current;
+  if (gone.tallied && state.liveTally[gone.tallied]) { state.liveTally[gone.tallied]--; renderTally(); }
+  if (replay.c === gone.current) stopReplay();
+  releaseLiveEntry(gone);
+  state.liveStrokes.splice(i, 1);
+  state.liveStrokes.forEach((e) => { if (e.current?.vs === gone.current) e.current.vs = null; });
+  renderSessionReview();
+  if (!onScreen) {
+    if (comparedWith) renderCurrent();
+    if (state.liveStrokes.length) renderLiveChips(state.liveStrokes.findIndex((e) => e.current && e.current === state.current));
+    return;
+  }
+  if (state.liveStrokes.length) { selectLiveStroke(Math.min(i, state.liveStrokes.length - 1)); return; }
+  state.current = null;
+  $('result').hidden = true;
+  $('stroke-strip').hidden = true;
+  refreshSetup();
 }
 
 async function showWeakestVsBest(wi, bi) {
@@ -766,7 +953,7 @@ $('sr-clear').addEventListener('click', (e) => {
   }
   clearTimeout(clearArmed); clearArmed = null;
   btn.textContent = 'New session';
-  releaseLiveStrokes();
+  endSession();
   renderTally();
   state.current = null;
   $('result').hidden = true;
@@ -911,8 +1098,11 @@ function stopReplay() {
 async function selectLiveStroke(i) {
   const s = state.liveStrokes[i];
   if (!s) return;
+  const reading = !s.bitmaps && !s.packed && s.times;
+  if (reading) setProgress('', 'Preparing frames…', 0.5);
   await ensureFrames(s);
-  if (!s.current) s.current = buildCurrent('live', s.full, s.bitmaps, s.width, s.height, { createdAt: s.createdAt });
+  if (reading) hideProgress('');
+  if (!s.current) s.current = buildCurrent(s.times ? 'clip' : 'live', s.full, s.bitmaps, s.width, s.height, { createdAt: s.createdAt, clipAt: s.at });
   s.current.liveIndex = i;
   s.current.vs = null; // back to the pro comparison
   state.current = s.current;
@@ -932,22 +1122,8 @@ $('live-sensitivity').addEventListener('change', (e) => {
   if (state.live) state.live.config.sensitivity = +e.target.value;
 });
 $('discard-stroke').addEventListener('click', () => {
-  const c = state.current;
-  if (!c || c.source !== 'live') return;
-  const i = state.liveStrokes.findIndex((s) => s.current === c);
-  if (i < 0) return;
-  const gone = state.liveStrokes[i];
-  if (gone.tallied && state.liveTally[gone.tallied]) { state.liveTally[gone.tallied]--; renderTally(); }
-  if (replay.c === gone.current) stopReplay();
-  releaseLiveEntry(gone);
-  state.liveStrokes.splice(i, 1);
-  state.liveStrokes.forEach((e) => { if (e.current?.vs === gone.current) e.current.vs = null; });
-  renderSessionReview();
-  if (state.liveStrokes.length) { selectLiveStroke(Math.min(i, state.liveStrokes.length - 1)); return; }
-  state.current = null;
-  $('result').hidden = true;
-  $('stroke-strip').hidden = true;
-  refreshSetup();
+  const i = state.liveStrokes.findIndex((s) => s.current && s.current === state.current);
+  if (i >= 0) removeSessionStroke(i);
 });
 $('live-flip').addEventListener('click', async () => {
   if (!state.live) return;
@@ -1519,7 +1695,9 @@ $('starter-btn').addEventListener('click', async (e) => {
   } finally { btn.disabled = false; }
 });
 
-$('export-btn').addEventListener('click', async () => {
+// Export from the Pro library or the History page; the message shows where
+// the button was.
+async function exportData(msgEl) {
   try {
     const nPrivate = state.refs.filter((r) => r.private).length;
     const withPrivate = nPrivate > 0 && window.confirm(`Also export your ${nPrivate} private pro ${nPrivate === 1 ? 'reference' : 'references'}?\n\nOnly do this to move them to your own device. Their source data has no licence, so don't share the file. Choose Cancel to leave them out.`);
@@ -1530,9 +1708,11 @@ $('export-btn').addEventListener('click', async () => {
     a.download = `stroke-match-${new Date().toISOString().slice(0, 10)}.json`;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-    showMessage($('library-message'), `Exported ${data.refs.length} references and ${data.sessions.length} saved analyses${nPrivate && !withPrivate ? ` (${nPrivate} private pro ${nPrivate === 1 ? 'reference' : 'references'} left out)` : ''}.`, 'ok');
-  } catch (e) { showMessage($('library-message'), `Export failed: ${e.message}`, 'error'); }
-});
+    showMessage(msgEl, `Exported ${data.refs.length} references and ${data.sessions.length} saved analyses${nPrivate && !withPrivate ? ` (${nPrivate} private pro ${nPrivate === 1 ? 'reference' : 'references'} left out)` : ''}. Look for the file in your Downloads.`, 'ok');
+  } catch (e) { showMessage(msgEl, `Export failed: ${e.message}`, 'error'); }
+}
+$('export-btn').addEventListener('click', () => exportData($('library-message')));
+$('export-btn-history').addEventListener('click', () => exportData($('history-message')));
 $('import-input').addEventListener('change', async (e) => {
   const f = e.target.files[0];
   e.target.value = '';

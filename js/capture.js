@@ -5,9 +5,11 @@ import { shotConfig } from './shots.js';
 
 const FRAME_MAX_DIM = 480;
 
-// Longest clip accepted, in video seconds. Memory isn't the limit (only
-// keypoints are kept per frame); processing time is, roughly 2-4 minutes of
-// tracking per minute of real-time video on a phone.
+// Longest reference clip accepted, in video seconds. Memory isn't the limit
+// (only keypoints are kept per frame); processing time is, roughly 2-4
+// minutes of tracking per minute of real-time video on a phone, as reference
+// clips are tracked frame by frame. Clips analyzed on the Analyze page are
+// tracked in two passes and may be longer (MAX_CLIP in longclip.js).
 export const MAX_CLIP_SECONDS = 600;
 export const MAX_CLIP_TEXT = '10 minutes';
 
@@ -52,16 +54,19 @@ async function seek(video, t) {
   await p;
 }
 
-// Run pose estimation over a whole clip.
+// Run pose estimation over a whole clip, or over [start, end] of it (video
+// seconds).
 // timeScale: 1 for real-time video, 4 for 4x slow motion, etc.
 // onChunk(partial) is awaited after every chunkSeconds of real time with the
 // result so far, so long clips can show strokes before they finish.
-export async function processClip(video, estimator, { fps = 30, timeScale = 1, onProgress, onChunk, chunkSeconds = 60, signal } = {}) {
+export async function processClip(video, estimator, { fps = 30, timeScale = 1, onProgress, onChunk, chunkSeconds = 60, signal, start = 0, end = Infinity } = {}) {
   const w = video.videoWidth, h = video.videoHeight;
   if (!w || !h) throw new Error('This video has no picture the browser can decode.');
   const duration = video.duration;
+  const from = Math.max(0, Math.min(start, duration));
+  const to = Math.min(duration, end);
   const step = timeScale / fps; // video seconds between samples
-  const total = Math.max(1, Math.floor(duration / step));
+  const total = Math.max(1, Math.floor((to - from) / step));
   const chunk = Math.max(1, Math.round(chunkSeconds * fps));
   estimator.reset();
   const samples = [];
@@ -78,7 +83,7 @@ export async function processClip(video, estimator, { fps = 30, timeScale = 1, o
       if (samples.length) err.partial = result(); // what was tracked before the stop
       throw err;
     }
-    const vt = Math.min(duration - 0.001, k * step);
+    const vt = Math.min(duration - 0.001, from + k * step);
     const kps = await withVideo(video, async () => {
       await seek(video, vt);
       return estimator.estimate(video, w, h);
