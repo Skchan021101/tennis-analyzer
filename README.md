@@ -18,9 +18,16 @@ with TensorFlow.js.
   automatically and confirmed about 1.6 s later, once it's clear the movement was the hit and not
   the preparation. A label pops up over the video (shot, score, main thing to work on), the hand's
   path is drawn live, the last stroke loops in slow motion in a corner, and a running count of
-  strokes by type sits on the video. The last 8 strokes stay one tap away; any of them can be
-  discarded. A **Swing detection** setting (Strict / Normal / Sensitive) tunes how readily movements
-  count as strokes.
+  strokes by type sits on the video. Every stroke of the session stays one tap away; any of them
+  can be discarded. A **Swing detection** setting (Strict / Normal / Sensitive) tunes how readily
+  movements count as strokes.
+- **Session review.** After a few rallies or a feeding drill, the session review lists each shot
+  with its stroke count, average score, and the best and weakest stroke. **Weakest vs best** plays
+  the student's weakest stroke beside their own best one, with coaching points, so they can see the
+  difference straight away. Scores are match scores with your references; a shot with no reference
+  is ranked by checkpoints on target. **New session** clears it for the next student. To keep memory
+  in check, the newest 8 strokes keep ready-to-play video, the newest 60 (plus each shot's best and
+  weakest) keep it compressed, and older strokes keep the skeleton only, which still compares fully.
 - **Clips.** Upload a video, or record one with the phone's camera app. All strokes in the clip are
   found and you pick the one to review. Slow-motion clips (2×, 4×, 8×) are supported. Mark the
   speed so timing and hand-speed numbers are correct.
@@ -204,6 +211,7 @@ generated strokes. They need Node 22 or later.
 | File | Role |
 | --- | --- |
 | `js/pose.js` | MoveNet in TensorFlow.js. Thunder (accurate) is used for clips and Lightning (fast) for the live camera. A crop region follows the player, so a small figure in a wide shot still gets enough pixels. |
+| `js/session.js` | Session review: picks each shot's best and weakest stroke, and decides which strokes keep their video frames. |
 | `js/capture.js` | Steps through clips frame by frame. The live camera loop keeps a 5.5-second buffer and confirms each stroke 1.6 s after its hand-speed peak, so a hit that follows the preparation replaces it. |
 | `js/shotmodel.js` | The trained shot recognisers (one per camera angle) and their measured accuracy. |
 | `library/starter.json` | The built-in starter references. |
