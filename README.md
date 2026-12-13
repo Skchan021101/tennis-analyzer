@@ -29,7 +29,9 @@ with TensorFlow.js.
   in check, the newest 8 strokes keep ready-to-play video, the newest 60 (plus each shot's best and
   weakest) keep it compressed, and older strokes keep the skeleton only, which still compares fully.
 - **Clips.** Upload a video, or record one with the phone's camera app. All strokes in the clip are
-  found and you pick the one to review. Slow-motion clips (2×, 4×, 8×) are supported. Mark the
+  found and you pick the one to review. Clips up to 10 minutes are accepted, so a whole rally or
+  feeding drill can go in at once: strokes show up as each minute is tracked and can be opened
+  straight away, the progress bar estimates the time left, and Cancel keeps the strokes found so far. Slow-motion clips (2×, 4×, 8×) are supported. Mark the
   speed so timing and hand-speed numbers are correct.
 - **Starter references.** One tap adds 94 skilled-player strokes (skeletons only) for every shot
   except slice, side-on, from behind and from the front, built from two openly licensed research

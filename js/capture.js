@@ -5,6 +5,22 @@ import { shotConfig } from './shots.js';
 
 const FRAME_MAX_DIM = 480;
 
+// Longest clip accepted, in video seconds. Memory isn't the limit (only
+// keypoints are kept per frame); processing time is, roughly 2-4 minutes of
+// tracking per minute of real-time video on a phone.
+export const MAX_CLIP_SECONDS = 600;
+export const MAX_CLIP_TEXT = '10 minutes';
+
+// Processing and frame extraction share one <video>; run their seeks one
+// at a time so a stroke can be opened while the rest of the clip is tracked.
+const locks = new WeakMap();
+function withVideo(video, fn) {
+  const prev = locks.get(video) || Promise.resolve();
+  const run = prev.then(fn, fn);
+  locks.set(video, run.catch(() => {}));
+  return run;
+}
+
 function waitFor(el, event, ms = 4000) {
   return new Promise((resolve, reject) => {
     const t = setTimeout(() => { cleanup(); reject(new Error(`Timed out waiting for ${event}`)); }, ms);
@@ -38,28 +54,40 @@ async function seek(video, t) {
 
 // Run pose estimation over a whole clip.
 // timeScale: 1 for real-time video, 4 for 4x slow motion, etc.
-export async function processClip(video, estimator, { fps = 30, timeScale = 1, onProgress, signal } = {}) {
+// onChunk(partial) is awaited after every chunkSeconds of real time with the
+// result so far, so long clips can show strokes before they finish.
+export async function processClip(video, estimator, { fps = 30, timeScale = 1, onProgress, onChunk, chunkSeconds = 60, signal } = {}) {
   const w = video.videoWidth, h = video.videoHeight;
   if (!w || !h) throw new Error('This video has no picture the browser can decode.');
   const duration = video.duration;
   const step = timeScale / fps; // video seconds between samples
   const total = Math.max(1, Math.floor(duration / step));
+  const chunk = Math.max(1, Math.round(chunkSeconds * fps));
   estimator.reset();
   const samples = [];
-  for (let k = 0; k < total; k++) {
-    if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
-    const vt = Math.min(duration - 0.001, k * step);
-    await seek(video, vt);
-    const kps = await estimator.estimate(video, w, h);
-    samples.push({ t: vt / timeScale, kps });
-    onProgress?.(k + 1, total);
-  }
-  return {
+  const result = () => ({
     seq: buildSequence(samples, { fps, width: w, height: h }),
     width: w,
     height: h,
     videoTime: (frameIndexInSeq) => (samples[0]?.t ?? 0) * timeScale + frameIndexInSeq * step,
-  };
+    done: samples.length / total,
+  });
+  for (let k = 0; k < total; k++) {
+    if (signal?.aborted) {
+      const err = new DOMException('Cancelled', 'AbortError');
+      if (samples.length) err.partial = result(); // what was tracked before the stop
+      throw err;
+    }
+    const vt = Math.min(duration - 0.001, k * step);
+    const kps = await withVideo(video, async () => {
+      await seek(video, vt);
+      return estimator.estimate(video, w, h);
+    });
+    samples.push({ t: vt / timeScale, kps });
+    onProgress?.(k + 1, total);
+    if (onChunk && (k + 1) % chunk === 0 && k + 1 < total) await onChunk(result());
+  }
+  return result();
 }
 
 function frameCanvas(w, h, maxDim = FRAME_MAX_DIM) {
@@ -74,13 +102,15 @@ function frameCanvas(w, h, maxDim = FRAME_MAX_DIM) {
 export async function extractFrames(video, times) {
   const c = frameCanvas(video.videoWidth, video.videoHeight);
   const ctx = c.getContext('2d');
-  const out = [];
-  for (const t of times) {
-    await seek(video, Math.max(0, Math.min(video.duration - 0.001, t)));
-    ctx.drawImage(video, 0, 0, c.width, c.height);
-    out.push(await createImageBitmap(c));
-  }
-  return out;
+  return withVideo(video, async () => {
+    const out = [];
+    for (const t of times) {
+      await seek(video, Math.max(0, Math.min(video.duration - 0.001, t)));
+      ctx.drawImage(video, 0, 0, c.width, c.height);
+      out.push(await createImageBitmap(c));
+    }
+    return out;
+  });
 }
 
 export async function bitmapsToBlobs(bitmaps, quality = 0.72) {

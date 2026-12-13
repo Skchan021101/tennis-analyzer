@@ -115,7 +115,7 @@ export function fillGaps(frames) {
       if (frames[i][j][2] >= MIN_SCORE) continue;
       while (g < good.length - 1 && good[g + 1] < i) g++;
       const a = good[g] < i ? good[g] : null;
-      const b = good.find((x) => x > i) ?? null;
+      const b = good[g] > i ? good[g] : (good[g + 1] ?? null);
       let p;
       if (a != null && b != null) {
         const f = (i - a) / (b - a);
@@ -231,6 +231,28 @@ export function strokeQuality(seq, contact, { hand = 'R', torso = null, v = null
   return { ok: reasons.length === 0, reasons, peak, fastFrames, travel, straightness, conf };
 }
 
+// A swing must reach `relative` of the fastest swing within this many seconds
+// around it. Kept local so that in a long session one big serve doesn't hide
+// the softer volleys and slices minutes away.
+export const PEAK_WINDOW = 10;
+
+// Max of v over [i - half, i + half] for every i (monotonic deque, O(n)).
+export function slidingMax(v, half) {
+  const n = v.length, out = new Array(n);
+  const dq = [];
+  let head = 0, next = 0;
+  for (let i = 0; i < n; i++) {
+    const hi = Math.min(n - 1, i + half);
+    for (; next <= hi; next++) {
+      while (dq.length > head && v[dq[dq.length - 1]] <= v[next]) dq.pop();
+      dq.push(next);
+    }
+    while (dq[head] < i - half) head++;
+    out[i] = v[dq[head]];
+  }
+  return out;
+}
+
 // Returns contact frame indices (peaks of hitting-hand speed).
 export function detectStrokes(seq, { hand = 'R', shot = 'forehand', sensitivity = 1, relative = 0.4, view = 'side' } = {}) {
   const cfg = shotConfig(shot);
@@ -239,13 +261,13 @@ export function detectStrokes(seq, { hand = 'R', shot = 'forehand', sensitivity 
   const torso = torsoLength(frames);
   const { wri } = handIdx(hand);
   const v = speedSeries(frames, wri, fps, torso);
-  const peak = Math.max(...v);
-  const thresh = Math.max((cfg.minSpeed * (VIEW_SPEED[view] || 1)) / sensitivity, peak * relative);
+  const localPeak = slidingMax(v, Math.round((PEAK_WINDOW / 2) * fps));
+  const floor = (cfg.minSpeed * (VIEW_SPEED[view] || 1)) / sensitivity;
   const half = Math.max(2, Math.round(0.35 * fps));
   const gap = Math.round(MIN_STROKE_GAP * fps);
   const candidates = [];
   for (let i = 1; i < v.length - 1; i++) {
-    if (v[i] < thresh) continue;
+    if (v[i] < Math.max(floor, localPeak[i] * relative)) continue;
     let isMax = true;
     for (let k = Math.max(0, i - half); k <= Math.min(v.length - 1, i + half); k++) {
       if (v[k] > v[i] || (v[k] === v[i] && k < i)) { isMax = false; break; }
@@ -253,6 +275,22 @@ export function detectStrokes(seq, { hand = 'R', shot = 'forehand', sensitivity 
     if (isMax && bodyVisible(frames[i]) && strokeQuality(seq, i, { hand, torso, v }).ok) candidates.push(i);
   }
   return pickStrokes(candidates, v, gap, fps);
+}
+
+// Stroke detection on a sequence that is still growing (a long clip being
+// processed chunk by chunk). Strokes already reported stay as they are; new
+// ones are added only once everything that could change them (the local peak
+// window, a later stronger peak, the follow-through) has been processed.
+// With final = true the end of the clip is reached and the rest are added,
+// falling back to relaxed detection if the whole clip gave nothing.
+export function progressiveStrokes(seq, opts, known = [], { final = false } = {}) {
+  let found = detectStrokes(seq, opts);
+  if (final && !known.length && !found.length) found = detectStrokes(seq, { ...opts, sensitivity: 2.5, relative: 0.3 });
+  const margin = Math.round((PEAK_WINDOW / 2 + MIN_STROKE_GAP + 1) * seq.fps);
+  const limit = final ? Infinity : seq.frames.length - margin;
+  const gap = Math.round(MIN_STROKE_GAP * seq.fps);
+  const last = known.length ? known[known.length - 1] : -Infinity;
+  return [...known, ...found.filter((c) => c >= last + gap && c < limit)];
 }
 
 // The detected stroke with the fastest hand, or null.
