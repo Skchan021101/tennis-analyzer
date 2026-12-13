@@ -1309,6 +1309,7 @@ $('delete-all-refs').addEventListener('click', async (e) => {
   state.refs = [];
   state.refBitmaps.forEach((b) => b?.forEach((x) => x.close?.()));
   state.refBitmaps.clear();
+  closeRefPreview();
   refAnalyses.clear();
   refreshSetup();
   renderLibrary();
@@ -1364,7 +1365,9 @@ async function renderLibrary() {
           <div class="ref-card-body">
             <div class="ref-card-title">${esc(r.label)}</div>
             <div class="ref-card-meta">${r.hand === 'L' ? 'Left' : 'Right'}-handed · ${viewName(r.view)} · ${fmtDate(r.createdAt)}</div>
+            ${r.images?.length ? '' : `<span class="ref-card-badge" title="${r.private || !r.width ? 'Made from keypoint data: there is no video for this reference.' : 'Saved without video frames.'}">Skeleton only</span>`}
             <div class="ref-card-actions">
+              <button type="button" class="btn btn-secondary btn-small" data-act="play">${r.images?.length ? 'Play' : 'Play skeleton'}</button>
               <button type="button" class="btn btn-ghost btn-small" data-act="use">Use for ${esc(s.name.toLowerCase())}</button>
               <button type="button" class="btn btn-danger btn-small" data-act="delete">Delete</button>
             </div>
@@ -1388,7 +1391,9 @@ $('ref-list').addEventListener('click', async (e) => {
   if (!btn) return;
   const id = btn.closest('.ref-card').dataset.id;
   const r = state.refs.find((x) => x.id === id);
-  if (btn.dataset.act === 'use') {
+  if (btn.dataset.act === 'play') {
+    await openRefPreview(r);
+  } else if (btn.dataset.act === 'use') {
     // Make it the reference for its shot (works with auto-detect too).
     prefs.refByShot = { ...(prefs.refByShot || {}), [r.shot]: r.id };
     savePrefs();
@@ -1402,6 +1407,7 @@ $('ref-list').addEventListener('click', async (e) => {
       setTimeout(() => { if (btn.isConnected) { btn.dataset.confirm = ''; btn.textContent = 'Delete'; } }, 4000);
       return;
     }
+    if (refPreview.id === id) closeRefPreview();
     await store.remove('refs', id);
     state.refs = state.refs.filter((x) => x.id !== id);
     state.refBitmaps.get(id)?.forEach((b) => b.close?.());
@@ -1411,6 +1417,34 @@ $('ref-list').addEventListener('click', async (e) => {
     renderLibrary();
   }
 });
+
+// Play a saved reference on its own: full video frames when it has them,
+// with the skeleton overlay that can be switched off.
+const refPreview = { id: null, images: null, viewer: null };
+async function openRefPreview(r) {
+  closeRefPreview();
+  refPreview.viewer ||= new StrokeViewer($('ref-preview-viewer'));
+  let images = null;
+  try { images = r.images?.length ? await blobsToBitmaps(r.images) : null; } catch { images = null; }
+  refPreview.id = r.id;
+  refPreview.images = images;
+  const side = { ...refSide(r), images };
+  $('ref-preview-title').textContent = `${r.label} · ${SHOT_BY_ID[r.shot].name}${images ? '' : ' (skeleton only)'}`;
+  $('ref-preview').hidden = false;
+  refPreview.viewer.setMode('side');
+  refPreview.viewer.setData({ student: side, ref: null, phases: SHOT_BY_ID[r.shot].phases });
+  refPreview.viewer.jumpTo('contact');
+  $('ref-preview').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+}
+function closeRefPreview() {
+  if (!refPreview.id) return;
+  refPreview.viewer?.pause();
+  refPreview.images?.forEach((b) => b.close?.());
+  refPreview.id = null;
+  refPreview.images = null;
+  $('ref-preview').hidden = true;
+}
+$('ref-preview-close').addEventListener('click', closeRefPreview);
 
 $('starter-btn').addEventListener('click', async (e) => {
   const btn = e.currentTarget;
@@ -1515,7 +1549,13 @@ buildSetup();
 refreshSetup();
 route();
 showDemo();
-reloadData().then(() => { if (!location.hash || location.hash === '#analyze') renderCurrent(); });
+// Re-render whichever tab is open once the saved data has loaded, so a page
+// opened straight on Library or History doesn't show them empty.
+reloadData().then(() => {
+  if (!location.hash || location.hash === '#analyze') renderCurrent();
+  else if (location.hash === '#library') renderLibrary();
+  else if (location.hash === '#history') renderHistory();
+});
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => reg.update()).catch(() => {});

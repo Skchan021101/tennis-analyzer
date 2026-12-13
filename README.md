@@ -35,7 +35,9 @@ with TensorFlow.js.
   except slice, side-on, from behind and from the front, built from two openly licensed research
   datasets (see "Data" below).
 - **Pro library.** Add reference strokes from pro footage you have the right to use, or your own
-  demonstrations. "Save as pro reference" turns any analyzed stroke into a reference.
+  demonstrations. "Save as pro reference" turns any analyzed stroke into a reference. **Play** on a library card shows the reference on its own, as full video frames when it was
+  imported from a clip, with a **Skeleton on/off** toggle (also in the comparison). References made
+  from keypoint files or the starter set have no video and are marked "Skeleton only".
 - **Bulk import.** Choose a whole folder (desktop) or several clips at once (phones too). Each clip
   gives one reference, its strongest stroke. With Auto-detect, folder or file names such as
   `forehand`, `backhand2hands`, `backhand_slice`, `volley`, `serve` or `smash` set the shot;

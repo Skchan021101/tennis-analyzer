@@ -32,6 +32,14 @@ function bbox(frames) {
   return { x: x0 - pad, y: y0 - pad, w: x1 - x0 + 2 * pad, h: y1 - y0 + 2 * pad };
 }
 
+const SKELETON_KEY = 'stroke-match-viewer-skeleton';
+function readSkeletonPref() {
+  try { return localStorage.getItem(SKELETON_KEY) !== '0'; } catch { return true; }
+}
+function writeSkeletonPref(on) {
+  try { localStorage.setItem(SKELETON_KEY, on ? '1' : '0'); } catch { /* ignore */ }
+}
+
 export class StrokeViewer {
   constructor(root, { phases = ['Preparation', 'Contact', 'Finish'] } = {}) {
     this.root = root;
@@ -40,6 +48,8 @@ export class StrokeViewer {
     this.pos = 0;
     this.playing = false;
     this.phases = phases;
+    // Skeleton over the video: on by default, remembered across viewers.
+    this.showSkeleton = readSkeletonPref();
     root.classList.add('viewer');
     root.innerHTML = `
       <div class="viewer-stage">
@@ -61,6 +71,7 @@ export class StrokeViewer {
         <select data-act="speed" aria-label="Playback speed">
           <option value="0.25">¼×</option><option value="0.5" selected>½×</option><option value="1">1×</option>
         </select>
+        <button type="button" class="btn btn-ghost btn-small" data-act="skeleton" aria-pressed="true" hidden>Skeleton on</button>
         <div class="seg" role="group" aria-label="View">
           <button type="button" data-mode="side" aria-pressed="true">Side by side</button>
           <button type="button" data-mode="overlay" aria-pressed="false">Overlay</button>
@@ -74,6 +85,10 @@ export class StrokeViewer {
     this.scrub = root.querySelector('[data-act="scrub"]');
     this.playBtn = root.querySelector('[data-act="play"]');
     this.ticks = root.querySelector('.ticks');
+    this.skelBtn = root.querySelector('[data-act="skeleton"]');
+    this.skelBtn.setAttribute('aria-pressed', String(this.showSkeleton));
+    this.skelBtn.textContent = this.showSkeleton ? 'Skeleton on' : 'Skeleton off';
+    this.skelBtn.addEventListener('click', () => this.setSkeleton(!this.showSkeleton));
     this.scrub.addEventListener('input', () => { this.pause(); this.pos = +this.scrub.value; this.draw(); });
     this.playBtn.addEventListener('click', () => (this.playing ? this.pause() : this.play()));
     root.querySelector('[data-act="speed"]').addEventListener('change', (e) => { this.speed = +e.target.value; });
@@ -87,7 +102,23 @@ export class StrokeViewer {
     this.root.querySelectorAll('[data-mode]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mode === mode)));
     this.root.querySelector('.viewer-panels').hidden = mode !== 'side';
     this.root.querySelector('.overlay').hidden = mode !== 'overlay';
+    this.updateSkeletonBtn();
     this.resize();
+  }
+
+  // Show or hide the skeleton drawn over video frames. Panels without video
+  // always show the skeleton, since there is nothing else to see.
+  setSkeleton(on) {
+    this.showSkeleton = !!on;
+    writeSkeletonPref(this.showSkeleton);
+    this.skelBtn.setAttribute('aria-pressed', String(this.showSkeleton));
+    this.skelBtn.textContent = this.showSkeleton ? 'Skeleton on' : 'Skeleton off';
+    this.draw();
+  }
+
+  updateSkeletonBtn() {
+    const hasVideo = [this.student, this.ref].some((s) => s?.images?.length);
+    this.skelBtn.hidden = !hasVideo || this.mode !== 'side';
   }
 
   // side: { analysis, frames (pixel keypoints), width, height, images?, label }
@@ -106,6 +137,7 @@ export class StrokeViewer {
     this.root.querySelector('[data-cap="student"]').textContent = student.label || 'Student';
     this.root.querySelector('[data-cap="ref"]').textContent = ref?.label || '';
     this.root.querySelector('.overlay figcaption .key-ref').hidden = !this.ref;
+    this.updateSkeletonBtn();
     const n = this.master.frames.length - 1;
     this.scrub.max = String(n);
     this.pos = this.master.analysis.events.contact;
@@ -206,7 +238,8 @@ export class StrokeViewer {
     ctx.fillStyle = cssVar('--stage', COLORS.bg);
     ctx.fillRect(0, 0, W, H);
     let tf;
-    if (side.images?.length) {
+    const video = !!side.images?.length;
+    if (video) {
       const img = side.images[Math.max(0, Math.min(side.images.length - 1, Math.round(idx)))];
       const k = Math.min(W / img.width, H / img.height);
       const dw = img.width * k, dh = img.height * k, ox = (W - dw) / 2, oy = (H - dh) / 2;
@@ -225,6 +258,7 @@ export class StrokeViewer {
       const gy = tf([0, feet + 6])[1];
       ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(W, gy); ctx.stroke();
     }
+    if (video && !this.showSkeleton) { this.drawStamp(ctx, side, idx, W, H); return; }
     const kps = interpFrame(side.frames, idx);
     const hit = side.analysis.hand === 'L' ? 9 : 10;
     // Hand path up to now.
