@@ -243,7 +243,10 @@ The measurements are 2D, taken from one camera:
   length across the picture, the app uses the frame in the second before contact where the hand is
   furthest from where it meets the ball. On a real student forehand filmed from behind this moved
   the take-back from 1 frame to 12 frames before contact (swing time 0.03 s to 0.40 s, matching the
-  video); none of the starter strokes changes.
+  video); none of the starter strokes changes. When the hand doesn't travel that far, the take-back
+  went mostly towards or away from the camera and its end can't be seen, so **forward swing time**
+  is left out rather than shown as an impossible 0.1 s (12 of the 41 starter strokes from behind or
+  in front, and the Federer and Djokovic/Sock forehand averages). Side-on always shows it.
 - Left-handers are compared hitting arm to hitting arm.
 - Angle-dependent numbers (contact in front, shoulder rotation, trunk lean) only mean something
   against a reference filmed from the same angle.
