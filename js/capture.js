@@ -36,19 +36,22 @@ async function seek(video, t) {
   await p;
 }
 
-// Run pose estimation over a whole clip.
+// Run pose estimation over a whole clip, or over [start, end] of it (video
+// seconds).
 // timeScale: 1 for real-time video, 4 for 4x slow motion, etc.
-export async function processClip(video, estimator, { fps = 30, timeScale = 1, onProgress, signal } = {}) {
+export async function processClip(video, estimator, { fps = 30, timeScale = 1, onProgress, signal, start = 0, end = Infinity } = {}) {
   const w = video.videoWidth, h = video.videoHeight;
   if (!w || !h) throw new Error('This video has no picture the browser can decode.');
   const duration = video.duration;
+  const from = Math.max(0, Math.min(start, duration));
+  const to = Math.min(duration, end);
   const step = timeScale / fps; // video seconds between samples
-  const total = Math.max(1, Math.floor(duration / step));
+  const total = Math.max(1, Math.floor((to - from) / step));
   estimator.reset();
   const samples = [];
   for (let k = 0; k < total; k++) {
     if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
-    const vt = Math.min(duration - 0.001, k * step);
+    const vt = Math.min(duration - 0.001, from + k * step);
     await seek(video, vt);
     const kps = await estimator.estimate(video, w, h);
     samples.push({ t: vt / timeScale, kps });

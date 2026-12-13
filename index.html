@@ -88,6 +88,7 @@
           </select>
         </label>
       </div>
+      <p class="hint capture-hint">A clip can be up to 20 minutes, such as a whole drill or practice set. Every stroke is listed in the session review, where you can fix a wrong shot type or remove a stroke.</p>
 
       <div class="live card" id="live" hidden>
         <div class="live-stage">
@@ -130,6 +131,7 @@
           <button type="button" class="btn btn-ghost" id="progress-cancel">Cancel</button>
         </div>
         <div class="bar"><div class="bar-fill" id="progress-fill"></div></div>
+        <p class="hint" id="progress-hint" hidden>Keep this page open and the screen on. If you switch to another app, the phone may pause the work until you come back.</p>
       </div>
 
       <div class="message" id="analyze-message" role="status" hidden></div>
@@ -147,6 +149,11 @@
         </div>
         <div class="sr-rows" id="sr-rows"></div>
         <p class="hint" id="sr-note" hidden></p>
+        <details class="sr-all" id="sr-all">
+          <summary>Every stroke <span id="sr-all-count"></span></summary>
+          <p class="hint">Tap a stroke to open it. Change the shot type if it was detected wrongly, or remove a stroke that isn't a real swing.</p>
+          <ol class="sr-list" id="sr-list"></ol>
+        </details>
       </section>
 
       <article class="result" id="result" hidden>
@@ -295,9 +302,24 @@
         </div>
         <button type="button" class="btn btn-primary" id="starter-btn">Add starter references</button>
       </div>
+      <div class="card backup" id="backup">
+        <div>
+          <h2 class="card-title">Export and back up</h2>
+          <p class="hint">Save your references and every saved analysis to one file. Keep it as a backup, send it to another coach, or import it on another phone or computer.</p>
+        </div>
+        <div class="backup-actions">
+          <button type="button" class="btn btn-primary" id="export-btn">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 19h14"/></svg>
+            Export library and history
+          </button>
+          <label class="btn btn-secondary file-btn">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4M7 9l5-5 5 5M5 19h14"/></svg>
+            Import a backup
+            <input type="file" id="import-input" accept="application/json,.json">
+          </label>
+        </div>
+      </div>
       <div class="library-tools">
-        <button type="button" class="btn btn-ghost" id="export-btn">Export library and history</button>
-        <label class="btn btn-ghost file-btn">Import<input type="file" id="import-input" accept="application/json,.json"></label>
         <button type="button" class="btn btn-danger" id="delete-all-refs" hidden>Delete all references</button>
       </div>
       <div class="message" id="library-message" role="status" hidden></div>
@@ -310,7 +332,14 @@
         <h1 id="history-title">History</h1>
         <p class="lede">Saved analyses, newest first. Scores compare against the reference used at the time.</p>
       </div>
-      <label class="field narrow"><span class="label">Student</span><select id="history-filter"><option value="">All students</option></select></label>
+      <div class="history-tools">
+        <label class="field narrow"><span class="label">Student</span><select id="history-filter"><option value="">All students</option></select></label>
+        <button type="button" class="btn btn-primary" id="export-btn-history">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 19h14"/></svg>
+          Export library and history
+        </button>
+      </div>
+      <div class="message" id="history-message" role="status" hidden></div>
       <div id="history-list" class="history-list"></div>
     </section>
   </main>

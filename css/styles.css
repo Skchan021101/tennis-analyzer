@@ -203,7 +203,7 @@ select { padding-right: 32px; }
 .message { padding: 12px 14px; border-radius: 8px; background: var(--close-bg); color: var(--ink); border: 1px solid var(--rule); }
 .message.error { background: var(--work-bg); }
 .message.ok { background: var(--good-bg); }
-.stroke-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.stroke-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-width: 0; }
 .chips.scroll { flex: 1 1 100%; min-width: 0; flex-wrap: nowrap; overflow-x: auto; padding-bottom: 6px; scrollbar-width: thin; }
 .chips.scroll .chip { flex: none; }
 
@@ -221,6 +221,20 @@ select { padding-right: 32px; }
 .sr-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .chip.sr-best { border-color: var(--good); background: var(--good-bg); color: var(--ink); }
 .chip.sr-worst { border-color: var(--work); background: var(--work-bg); color: var(--ink); }
+.sr-all { border-top: 1px solid var(--rule); padding-top: 10px; }
+.sr-all summary { cursor: pointer; font-weight: 600; min-height: 36px; display: flex; align-items: center; gap: 6px; }
+.sr-all summary span { color: var(--muted); font-weight: 400; }
+.sr-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; max-height: 60vh; overflow-y: auto; }
+.sr-item { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 6px 8px; border: 1px solid var(--rule); border-radius: 8px; }
+.sr-item.on { border-color: var(--court); box-shadow: inset 3px 0 0 var(--court); }
+.sr-open { flex: 1 1 200px; display: flex; align-items: baseline; gap: 10px; min-height: 36px; padding: 4px; background: none; border: 0; color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+.sr-open b { font: 700 1rem/1 var(--font-display); min-width: 2.6em; }
+.sr-when { color: var(--muted); font-variant-numeric: tabular-nums; }
+.sr-score { margin-left: auto; font-weight: 600; font-variant-numeric: tabular-nums; }
+.sr-shot-pick { font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--rule); border-radius: 6px; min-height: 36px; padding: 4px 6px; max-width: 14em; }
+.sr-shot-pick.unsure { border-color: var(--close); border-style: dashed; }
+.sr-check { font-size: 0.85rem; color: var(--muted); }
+.sr-del svg { fill: none; stroke: currentColor; }
 
 /* ---------- result ---------- */
 .result { display: grid; gap: 16px; background: var(--surface); border: 1px solid var(--rule); border-radius: var(--radius); padding: 16px; }
@@ -318,6 +332,11 @@ select { padding-right: 32px; }
 .bulk-list .fail .mark { color: var(--work); }
 .bulk-list .skip .mark, .bulk-list .wait .mark { color: var(--muted); }
 .library-tools { display: flex; flex-wrap: wrap; gap: 8px; }
+.library-tools:not(:has(:not([hidden]))) { display: none; }
+.backup { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: center; justify-content: space-between; border-color: var(--court); border-width: 2px; }
+.backup > div:first-child { flex: 1 1 320px; min-width: 0; display: grid; gap: 6px; }
+.backup-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.history-tools { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px; }
 .starter { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: center; justify-content: space-between; }
 .starter > div { flex: 1 1 320px; min-width: 0; display: grid; gap: 6px; }
 .ref-list { display: grid; gap: 20px; }

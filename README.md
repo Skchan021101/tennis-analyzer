@@ -21,16 +21,26 @@ with TensorFlow.js.
   strokes by type sits on the video. Every stroke of the session stays one tap away; any of them
   can be discarded. A **Swing detection** setting (Strict / Normal / Sensitive) tunes how readily
   movements count as strokes.
-- **Session review.** After a few rallies or a feeding drill, the session review lists each shot
-  with its stroke count, average score, and the best and weakest stroke. **Weakest vs best** plays
+- **Session review.** After a few rallies, a feeding drill or a whole practice clip, the session
+  review lists each shot with its stroke count, average score, and the best and weakest stroke. **Weakest vs best** plays
   the student's weakest stroke beside their own best one, with coaching points, so they can see the
   difference straight away. Scores are match scores with your references; a shot with no reference
-  is ranked by checkpoints on target. **New session** clears it for the next student. To keep memory
+  is ranked by checkpoints on target. **Every stroke** lists the whole session (shot, time and
+  score): tap one to open it, correct a wrong shot type, or remove one that wasn't a real swing.
+  **New session** clears it for the next student. To keep memory
   in check, the newest 8 strokes keep ready-to-play video, the newest 60 (plus each shot's best and
   weakest) keep it compressed, and older strokes keep the skeleton only, which still compares fully.
-- **Clips.** Upload a video, or record one with the phone's camera app. All strokes in the clip are
-  found and you pick the one to review. Slow-motion clips (2×, 4×, 8×) are supported. Mark the
-  speed so timing and hand-speed numbers are correct.
+- **Clips.** Upload a video, or record one with the phone's camera app, up to 20 minutes: a single
+  stroke or a whole practice set. Every stroke in the clip is found, scored and listed in the
+  session review. Slow-motion clips (2×, 4×, 8×) are supported. Mark the speed so timing and
+  hand-speed numbers are correct.
+- **Long clips** (over 30 seconds) are tracked in two passes so they don't take forever. First the
+  fast pose model scans the whole clip at 12 frames a second to find the swings. Then the accurate
+  model measures only a short window around each swing at full frame rate: 1.1 s before contact,
+  or 1.8 s for a possible serve or overhead. Progress shows the step and the time left, and the
+  screen is kept on. Keep the page open while it works: phones pause web pages in the background.
+  On a synthetic 100-second practice set the scan found all 21 strokes. The accurate model then
+  ran on about half the frames, and contact and shot type came out the same as one full pass.
 - **Starter references.** One tap adds 94 skilled-player strokes (skeletons only) for every shot
   except slice, side-on, from behind and from the front, built from two openly licensed research
   datasets (see "Data" below).
@@ -56,8 +66,10 @@ with TensorFlow.js.
   shot.
 - **History.** Save analyses per student to track progress. Each saved stroke keeps its movement,
   and its video unless "Keep the video when saving" is turned off (about 1–2 MB per stroke), so
-  **Replay** in History reopens it frame by frame with the comparison. Export and import the library
-  and history as a JSON file to move them to another device or share them with another coach.
+  **Replay** in History reopens it frame by frame with the comparison.
+- **Export and back up.** **Export library and history** (in the Pro library and on the History
+  page) saves everything to one JSON file. Keep it as a backup, or use **Import a backup** to move
+  it to another device or share it with another coach.
 
 ## Shot recognition
 
@@ -210,8 +222,9 @@ generated strokes. They need Node 22 or later.
 
 | File | Role |
 | --- | --- |
-| `js/pose.js` | MoveNet in TensorFlow.js. Thunder (accurate) is used for clips and Lightning (fast) for the live camera. A crop region follows the player, so a small figure in a wide shot still gets enough pixels. |
+| `js/pose.js` | MoveNet in TensorFlow.js. Thunder (accurate) is used for clips and Lightning (fast) for the live camera and for scanning long clips. A crop region follows the player, so a small figure in a wide shot still gets enough pixels. |
 | `js/session.js` | Session review: picks each shot's best and weakest stroke, and decides which strokes keep their video frames. |
+| `js/longclip.js` | Plans the two passes for long clips: scan settings, the window measured around each swing, matching scan hits to measured strokes, and the time-left estimate. |
 | `js/capture.js` | Steps through clips frame by frame. The live camera loop keeps a 5.5-second buffer and confirms each stroke 1.6 s after its hand-speed peak, so a hit that follows the preparation replaces it. |
 | `js/shotmodel.js` | The trained shot recognisers (one per camera angle) and their measured accuracy. |
 | `library/starter.json` | The built-in starter references. |
