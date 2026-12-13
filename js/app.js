@@ -6,8 +6,9 @@ import * as store from './store.js';
 import { StrokeViewer } from './viewer.js';
 import { makeDemoSamples, DEMO_SIZE } from './demo.js';
 import { isKeypointCsv, refsFromKeypointFiles } from './prokeypoints.js';
+import { summarizeSession, planFrames, SESSION_LIMITS } from './session.js';
 
-const APP_VERSION = 'Version 8 · pro references by player';
+const APP_VERSION = 'Version 9 · session review';
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const viewName = (id) => VIEWS.find((v) => v.id === id)?.name || id;
@@ -116,6 +117,7 @@ function buildSetup() {
     const shot = effectiveShot();
     if (shot) prefs.refByShot = { ...(prefs.refByShot || {}), [shot]: e.target.value || 'none' };
     savePrefs();
+    if (state.current) state.current.vs = null; // choosing a reference leaves the best-vs-weakest view
     renderCurrent();
   });
   $('student-name').addEventListener('input', (e) => { state.student = e.target.value.trim(); prefs.student = state.student; savePrefs(); });
@@ -267,6 +269,7 @@ $('shot-pick').addEventListener('click', (e) => {
   const c = state.current;
   if (!b || !c) return;
   c.manualShot = true; // corrected by hand: stop asking for this stroke
+  c.vs = null;
   setCurrentShot(b.dataset.pick);
   const entry = state.liveStrokes.find((x) => x.current === c);
   if (entry) {
@@ -296,6 +299,11 @@ async function renderCurrent() {
       if (best) refData.label = `${ref.label} (closest of ${candidateRefs(c.shot).length})`;
     }
     c.refUsed = ref || null;
+    // Session review: compare with this student's own best stroke instead.
+    if (c.vs) {
+      refData = { analysis: c.vs.analysis, frames: c.vs.stroke.frames, width: c.vs.width, height: c.vs.height, images: c.vs.images, label: c.vsLabel };
+      c.refUsed = null;
+    }
   }
   const studentLabel = isDemo ? 'Demo student' : (c.student || state.student || 'Student');
   const studentSide = { analysis: c.analysis, frames: c.stroke.frames, width: c.width, height: c.height, images: c.images, label: studentLabel };
@@ -311,7 +319,7 @@ async function renderCurrent() {
   document.querySelector('.result .contact-adjust').hidden = isDemo;
 
   // Tips say "the reference"; the full reference name is shown in the heading.
-  const evalRes = A.evaluate(c.analysis.metrics, refData?.analysis.metrics || null, shotId, isDemo ? 'the demo pro' : 'the reference', isDemo ? 'side' : state.view);
+  const evalRes = A.evaluate(c.analysis.metrics, refData?.analysis.metrics || null, shotId, isDemo ? 'the demo pro' : c.vs ? 'their best stroke' : 'the reference', isDemo ? 'side' : state.view);
   let cmp = refData ? A.compareStrokes(c.analysis, refData.analysis) : null;
   if (cmp && cmp.score == null) cmp = null; // nothing comparable was tracked
   c.evaluation = evalRes;
@@ -378,6 +386,14 @@ async function renderCurrent() {
     </tr>`).join('');
 
   viewer.setData({ student: studentSide, ref: refData, phases: cfg.phases });
+
+  // Remember how each live stroke scored, for the session review. Not while it
+  // is compared with the student's own best, which isn't a match with a pro.
+  if (c.source === 'live' && !c.vs) {
+    const e = state.liveStrokes.find((x) => x.current === c);
+    if (e) { e.score = cmp?.score ?? null; e.onTarget = evalRes.onTarget; e.rated = evalRes.rated; e.shot = c.shot; }
+    renderSessionReview();
+  }
 }
 
 // ---------- demo ----------
@@ -448,6 +464,7 @@ async function analyzeClipFile(file) {
       return;
     }
     $('stroke-strip-label').textContent = strokes.length === 1 ? '1 stroke found' : `${strokes.length} strokes found`;
+    $('stroke-chips').classList.remove('scroll');
     $('stroke-chips').innerHTML = items.map((it, i) => `<button type="button" class="chip" data-i="${i}" aria-pressed="${i === 0}">${i + 1} · ${state.shot === 'auto' ? `${esc(SHOT_BY_ID[it.detected.shot].short)} · ` : ''}${fmtTime(it.contact / res.seq.fps + res.seq.t0)}</button>`).join('');
     $('stroke-strip').hidden = false;
     await selectClipStroke(0);
@@ -531,28 +548,177 @@ async function startLive() {
 }
 
 // Captured strokes keep their frames after the camera stops, so they can
-// still be reviewed; they're freed when a clip replaces them.
+// still be reviewed; they're freed when a clip replaces them or a new session
+// starts.
 // Free one captured stroke's frames, keeping any shared with other strokes.
+// Frames still in the running camera's buffer are counted by it; frames from
+// an earlier camera run, or decoded again for review, belong to the stroke.
 function releaseLiveEntry(entry) {
-  if (state.live) { state.live.release(entry.bitmaps); return; }
-  const inUse = new Set(state.liveStrokes.filter((s) => s !== entry).flatMap((s) => s.bitmaps));
-  new Set(entry.bitmaps).forEach((b) => { if (!inUse.has(b)) b.close?.(); });
+  const bmps = entry.bitmaps || [];
+  if (state.live && entry.owner === state.live) { state.live.release(bmps); return; }
+  const inUse = new Set(state.liveStrokes.filter((s) => s !== entry).flatMap((s) => s.bitmaps || []));
+  new Set(bmps).forEach((b) => { if (!inUse.has(b)) b.close?.(); });
 }
 
 function releaseLiveStrokes() {
-  const bitmaps = new Set(state.liveStrokes.flatMap((s) => s.bitmaps));
-  if (state.live) state.liveStrokes.forEach((s) => state.live.release(s.bitmaps));
-  else bitmaps.forEach((b) => b.close?.());
+  const all = state.liveStrokes;
+  const own = new Set();
+  for (const e of all) {
+    if (state.live && e.owner === state.live) state.live.release(e.bitmaps || []);
+    else (e.bitmaps || []).forEach((b) => own.add(b));
+  }
+  own.forEach((b) => b.close?.());
   state.liveStrokes = [];
   state.liveTally = {};
   stopReplay();
+  renderSessionReview();
 }
 
 function renderLiveChips(active) {
-  $('stroke-strip-label').textContent = 'This session';
-  $('stroke-chips').innerHTML = state.liveStrokes.map((x, k) => `<button type="button" class="chip" data-i="${k}" aria-pressed="${k === active}">#${k + 1}${x.current ? ` ${esc(SHOT_BY_ID[x.current.shot].short)}${state.shot === 'auto' && !x.current.manualShot && !x.current.detected.sure ? '?' : ''}` : ''}${x.score != null ? ` <span class="chip-score">${x.score}</span>` : ''}</button>`).join('');
-  $('stroke-strip').hidden = !state.liveStrokes.length;
+  const n = state.liveStrokes.length;
+  $('stroke-strip-label').textContent = `This session · ${n} ${n === 1 ? 'stroke' : 'strokes'}`;
+  const chips = $('stroke-chips');
+  chips.classList.add('scroll');
+  chips.innerHTML = state.liveStrokes.map((x, k) => `<button type="button" class="chip" data-i="${k}" aria-pressed="${k === active}">#${k + 1}${x.current ? ` ${esc(SHOT_BY_ID[x.current.shot].short)}${state.shot === 'auto' && !x.current.manualShot && !x.current.detected.sure ? '?' : ''}` : ''}${x.score != null ? ` <span class="chip-score">${x.score}</span>` : ''}</button>`).join('');
+  $('stroke-strip').hidden = !n;
+  const on = chips.querySelector('[aria-pressed="true"]');
+  if (on) chips.scrollLeft = Math.max(0, on.offsetLeft - chips.offsetLeft - chips.clientWidth / 2 + on.offsetWidth / 2);
 }
+
+// ---------- session review: keep every stroke, show best and weakest ----------
+// Frames are large, so only some strokes keep them (see SESSION_LIMITS):
+// recent ones ready to draw, more compressed, the rest as skeletons only.
+async function compressFrames(bitmaps) {
+  const uniq = [...new Set(bitmaps)];
+  const blobs = await bitmapsToBlobs(uniq, 0.65);
+  return { blobs, index: bitmaps.map((b) => uniq.indexOf(b)) };
+}
+async function decodeFrames(packed) {
+  const bmps = await blobsToBitmaps(packed.blobs);
+  return packed.index.map((k) => bmps[k]);
+}
+
+function sliceImages(c) {
+  if (!c.full.images) { c.images = null; return; }
+  const { range } = A.recut(c.full.stroke, c.shot);
+  c.images = c.full.images.slice(range[0], range[1] + 1);
+}
+
+function dropFrames(e) {
+  if (!e.bitmaps) return;
+  releaseLiveEntry(e);
+  e.bitmaps = null;
+  if (e.current) { e.current.full.images = null; e.current.images = null; }
+}
+
+// Make sure a stroke has ready-to-draw frames (decoding them again if needed).
+async function ensureFrames(e) {
+  if (e.bitmaps || !e.packed) return;
+  try {
+    e.bitmaps = await decodeFrames(e.packed);
+    e.owner = null;
+    if (e.current) { e.current.full.images = e.bitmaps; sliceImages(e.current); }
+  } catch { e.bitmaps = null; }
+}
+
+function sessionSummary() {
+  return summarizeSession(state.liveStrokes.map((e) => ({ shot: e.shot || e.current?.shot, score: e.score ?? null, onTarget: e.onTarget || 0, rated: e.rated || 0 })), SHOTS.map((s) => s.id));
+}
+
+let framesBusy = false, framesAgain = false;
+async function manageFrames() {
+  if (framesBusy) { framesAgain = true; return; }
+  framesBusy = true;
+  try {
+    do {
+      framesAgain = false;
+      const list = state.liveStrokes;
+      const cur = state.current;
+      const keep = [list.findIndex((e) => e.current && e.current === cur), cur?.vs ? list.findIndex((e) => e.current === cur.vs) : -1];
+      const protect = sessionSummary().groups.flatMap((g) => [g.best?.i, g.worst?.i]).filter((i) => i != null);
+      const plan = planFrames(list.length, { keep, protect });
+      const inUse = (e) => e.current && (e.current === state.current || e.current === state.current?.vs);
+      for (let i = 0; i < list.length; i++) {
+        const e = list[i];
+        if (plan.decoded.has(i)) continue;
+        if (plan.video.has(i)) {
+          if (e.bitmaps && !e.packed) {
+            try { e.packed = await compressFrames(e.bitmaps); } catch { e.packed = null; }
+            if (!state.liveStrokes.includes(e)) continue; // session cleared meanwhile
+          }
+        } else e.packed = null; // skeleton only from now on
+        if (!inUse(e)) dropFrames(e);
+      }
+    } while (framesAgain);
+  } finally { framesBusy = false; }
+}
+
+function renderSessionReview() {
+  const box = $('session-review');
+  const list = state.liveStrokes;
+  if (list.length < 2 || state.clip) { box.hidden = true; return; }
+  const sum = sessionSummary();
+  const first = list[0].createdAt, last = list[list.length - 1].createdAt;
+  const mins = Math.max(1, Math.round((last - first) / 60000));
+  $('sr-meta').textContent = `${list.length} strokes · ${mins} min`;
+  const unit = (g, v) => (g.metric === 'match' ? `${v}` : `${v}%`);
+  $('sr-rows').innerHTML = sum.groups.map((g) => {
+    const name = SHOT_BY_ID[g.shot]?.name || g.shot;
+    const avg = g.avg == null ? '' : ` · average ${g.metric === 'match' ? `match ${g.avg}` : `${g.avg}% of checkpoints on target`}`;
+    const best = g.best ? `<button type="button" class="chip sr-best" data-sr="pick" data-i="${g.best.i}">Best #${g.best.i + 1} · ${unit(g, g.best.value)}</button>` : '';
+    const worst = g.worst ? `<button type="button" class="chip sr-worst" data-sr="pick" data-i="${g.worst.i}">Weakest #${g.worst.i + 1} · ${unit(g, g.worst.value)}</button>` : '';
+    const vs = g.best && g.worst ? `<button type="button" class="btn btn-secondary sr-vs" data-sr="vs" data-best="${g.best.i}" data-worst="${g.worst.i}">Weakest vs best</button>` : '';
+    return `<div class="sr-row"><div class="sr-shot"><b>${esc(name)}</b><span>${g.count} ${g.count === 1 ? 'stroke' : 'strokes'}${avg}</span></div><div class="sr-actions">${best}${worst}${vs}</div></div>`;
+  }).join('');
+  const notes = [];
+  if (sum.groups.some((g) => g.metric === 'checkpoints')) notes.push('Shots without a pro reference are ranked by checkpoints on target.');
+  if (list.length > SESSION_LIMITS.video) notes.push(`Strokes older than the last ${SESSION_LIMITS.video} keep the skeleton only, except each shot's best and weakest.`);
+  $('sr-note').textContent = notes.join(' ');
+  $('sr-note').hidden = !notes.length;
+  box.hidden = false;
+}
+
+async function showWeakestVsBest(wi, bi) {
+  const w = state.liveStrokes[wi], b = state.liveStrokes[bi];
+  if (!w?.current || !b?.current) return;
+  await Promise.all([ensureFrames(w), ensureFrames(b)]);
+  const c = w.current;
+  c.vs = b.current;
+  c.vsLabel = `their best ${SHOT_BY_ID[b.current.shot].name.toLowerCase()} this session (#${bi + 1})`;
+  c.liveIndex = wi;
+  state.current = c;
+  await renderCurrent();
+  renderLiveChips(wi);
+  const st = $('live-status');
+  if (st && state.live) { st.textContent = `Stroke ${wi + 1} vs best (#${bi + 1})`; st.className = 'pill ready'; }
+  manageFrames();
+  $('result').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+$('sr-rows').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-sr]');
+  if (!b) return;
+  if (b.dataset.sr === 'vs') showWeakestVsBest(+b.dataset.worst, +b.dataset.best);
+  else selectLiveStroke(+b.dataset.i).then(() => $('result').scrollIntoView({ behavior: 'smooth', block: 'start' }));
+});
+
+let clearArmed = null;
+$('sr-clear').addEventListener('click', (e) => {
+  const btn = e.currentTarget;
+  if (!clearArmed) {
+    btn.textContent = 'Tap again to clear';
+    clearArmed = setTimeout(() => { clearArmed = null; btn.textContent = 'New session'; }, 3000);
+    return;
+  }
+  clearTimeout(clearArmed); clearArmed = null;
+  btn.textContent = 'New session';
+  releaseLiveStrokes();
+  renderTally();
+  state.current = null;
+  $('result').hidden = true;
+  $('stroke-strip').hidden = true;
+  if (state.live) { state.live.recentPeaks = []; }
+});
 
 function stopLive() {
   stopReplay();
@@ -605,11 +771,12 @@ function drawLiveOverlay({ kps, w, h, visible }) {
 }
 
 function onLiveStroke({ stroke, bitmaps, width, height }) {
-  const entry = { full: stroke, bitmaps, width, height, createdAt: Date.now() };
+  const entry = { full: stroke, bitmaps, width, height, createdAt: Date.now(), owner: state.live };
   state.liveStrokes.push(entry);
-  while (state.liveStrokes.length > 8) {
+  while (state.liveStrokes.length > SESSION_LIMITS.strokes) {
     const old = state.liveStrokes.shift();
-    state.live?.release(old.bitmaps);
+    releaseLiveEntry(old);
+    old.bitmaps = null;
   }
   selectLiveStroke(state.liveStrokes.length - 1).then(() => {
     const c = entry.current;
@@ -687,14 +854,16 @@ function stopReplay() {
   $('live-replay-box').hidden = true;
 }
 
-function selectLiveStroke(i) {
+async function selectLiveStroke(i) {
   const s = state.liveStrokes[i];
-  if (!s) return Promise.resolve();
+  if (!s) return;
+  await ensureFrames(s);
   if (!s.current) s.current = buildCurrent('live', s.full, s.bitmaps, s.width, s.height, { createdAt: s.createdAt });
   s.current.liveIndex = i;
+  s.current.vs = null; // back to the pro comparison
   state.current = s.current;
   return renderCurrent().then(() => {
-    s.score = s.current.comparison?.score;
+    manageFrames();
     renderLiveChips(i);
     const st = $('live-status');
     if (st) { st.textContent = `Stroke ${i + 1}: ${SHOT_BY_ID[s.current.shot].name}${s.score != null ? ` · match ${s.score}` : ''}`; st.className = 'pill ready'; }
@@ -718,6 +887,8 @@ $('discard-stroke').addEventListener('click', () => {
   if (replay.c === gone.current) stopReplay();
   releaseLiveEntry(gone);
   state.liveStrokes.splice(i, 1);
+  state.liveStrokes.forEach((e) => { if (e.current?.vs === gone.current) e.current.vs = null; });
+  renderSessionReview();
   if (state.liveStrokes.length) { selectLiveStroke(Math.min(i, state.liveStrokes.length - 1)); return; }
   state.current = null;
   $('result').hidden = true;
