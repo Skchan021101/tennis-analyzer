@@ -353,6 +353,7 @@ select { padding-right: 32px; }
 .ref-card-body { padding: 10px 12px 12px; display: grid; gap: 4px; }
 .ref-card-title { font-weight: 600; overflow-wrap: anywhere; }
 .ref-card-meta { color: var(--muted); font-size: 0.88rem; }
+.ref-card-badges { display: flex; flex-wrap: wrap; gap: 4px; }
 .ref-card-badge { justify-self: start; font-size: 0.8rem; color: var(--muted); border: 1px solid var(--rule); border-radius: 999px; padding: 1px 8px; }
 .ref-preview { display: grid; gap: 10px; margin-bottom: 16px; }
 .viewer-controls [data-act="skeleton"][aria-pressed="true"] { background: var(--court); color: var(--accent-ink); }

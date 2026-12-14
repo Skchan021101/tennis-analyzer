@@ -121,6 +121,24 @@ players). THETIS references can be built with `tools/training` and imported by h
 derive from Tennis-MoCap, `js/shotmodel.js` and `library/starter.json` are CC BY-SA 3.0. See
 `NOTICE.md`.
 
+## Your own reference clips
+
+**Pro library** → **Choose one clip** takes a whole practice video: the app finds every swing, you
+pick one and nudge the contact frame, and it keeps the video frames for side-by-side playback.
+Adding pros this way means they are tracked by the same pose model as your students, so the
+numbers compare fairly. Match the camera angle you film students from (for example, from behind at
+fence height).
+
+- **Clip speed.** Set the slow-motion factor if you know it (120 fps played at 30 is 4×, 240 fps
+  is 8×). Slowed-down online videos rarely say, so choose **Slow-mo, speed unknown**: the clip is
+  tracked as if 4× (then 8× or 2× if no swing turns up), and its swing time and hand speed are never
+  rated, because they could be off by 2× either way. Angles, positions and the match score are
+  unaffected.
+- **Keep private.** Tick it for footage you don't own, such as YouTube videos. Private references
+  are marked in the library and left out of exports and backups unless you choose to include them.
+  Downloading from YouTube breaks its terms; keep such clips to your own study, and never commit
+  them to this repository.
+
 ## Reference clips from the THETIS dataset
 
 [THETIS](https://github.com/THETIS-dataset/dataset) is a public research dataset: 55 players (p32–p55

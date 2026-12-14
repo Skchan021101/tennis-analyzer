@@ -254,6 +254,8 @@ function refAnalysis(ref) {
     // motion-blurred frames, which loses the hand at its fastest, so their
     // hand speed reads low: don't rate the student's hand speed against it.
     if (ref.id?.startsWith('ref_pro_')) an.metrics.wristSpeed = null;
+    // A slow-motion clip of unknown speed: timing could be off by 2× either way.
+    if (ref.timingUnknown) for (const k of TIMING_KEYS) an.metrics[k] = null;
     refAnalyses.set(ref.id, an);
   }
   return refAnalyses.get(ref.id);
@@ -1297,11 +1299,35 @@ $('save-ref-confirm').addEventListener('click', async () => {
   showMessage($('analyze-message'), 'Saved to the pro library. Pick it under "Compare with" to use it.', 'ok');
 });
 
-async function saveReference({ shot, label, hand, view, stroke, contact, width, height, images }) {
+// Strokes in a reference clip, retrying with the looser setting. A clip of
+// unknown slow-motion speed was tracked as 4×; if no swing turns up, read the
+// same frames as 8× or 2× (only the frame rate they stand for changes).
+function findRefStrokes(seq, opts, timingUnknown) {
+  for (const k of timingUnknown ? [1, 2, 0.5] : [1]) {
+    const s = k === 1 ? seq : { ...seq, fps: seq.fps * k };
+    let strokes = A.detectStrokes(s, opts);
+    if (!strokes.length) strokes = A.detectStrokes(s, { ...opts, sensitivity: 2.5, relative: 0.3 });
+    if (strokes.length) return { seq: s, strokes };
+  }
+  return { seq, strokes: [] };
+}
+
+// The clip speed setting. A slow-motion clip of unknown speed (most slowed
+// down YouTube videos) is tracked as if it were 4× (120 fps played at 30),
+// so the swing is sampled finely enough, and its swing time and hand speed
+// are never rated because they could be off by 2× either way.
+function refClipSpeed() {
+  const v = $('ref-slowmo').value;
+  return v === 'unknown' ? { timeScale: 4, timingUnknown: true } : { timeScale: +v || 1, timingUnknown: false };
+}
+
+async function saveReference({ shot, label, hand, view, stroke, contact, width, height, images, timingUnknown = false, isPrivate = false }) {
   const rec = {
     id: store.newId('ref'), createdAt: Date.now(), shot, label, hand, view,
     fps: stroke.fps, width, height, contact, frames: roundFrames(stroke.frames),
     images: images?.length ? await bitmapsToBlobs(images) : [],
+    ...(timingUnknown ? { timingUnknown: true } : {}),
+    ...(isPrivate ? { private: true } : {}),
   };
   await store.put('refs', rec);
   store.requestPersistence();
@@ -1325,7 +1351,7 @@ $('ref-input').addEventListener('change', async (e) => {
   refAbort = new AbortController();
   const shot = $('ref-shot').value;
   const hand = document.querySelector('input[name="ref-hand"]:checked').value;
-  const timeScale = +$('ref-slowmo').value || 1;
+  const { timeScale, timingUnknown } = refClipSpeed();
   try {
     setProgress('ref-', 'Loading the pose model…', 0);
     const est = await getEstimator('thunder', (t) => setProgress('ref-', t, 0));
@@ -1336,8 +1362,9 @@ $('ref-input').addEventListener('change', async (e) => {
       onProgress: (i, n) => setProgress('ref-', `Tracking the player: frame ${i} of ${n}`, i / n),
     });
     const refView = $('ref-view').value;
-    let strokes = A.detectStrokes(res.seq, { hand, shot, view: refView });
-    if (!strokes.length) strokes = A.detectStrokes(res.seq, { hand, shot, view: refView, sensitivity: 2.5, relative: 0.3 });
+    const found = findRefStrokes(res.seq, { hand, shot, view: refView }, timingUnknown);
+    res.seq = found.seq;
+    const strokes = found.strokes;
     hideProgress('ref-');
     if (!strokes.length) { showMessage($('ref-message'), 'No swing was found. Check the whole body is visible and "Plays" is set correctly.', 'error'); return; }
     const items = strokes.map((contact) => {
@@ -1346,8 +1373,8 @@ $('ref-input').addEventListener('change', async (e) => {
       return { contact, full, shot: shot === 'auto' ? detected.shot : shot };
     });
     if (refDraft.clip?.video) URL.revokeObjectURL(refDraft.clip.video.src);
-    refDraft.clip = { video, ...res, strokes, items, shot, hand };
-    $('ref-stroke-chips').innerHTML = items.map((it, i) => `<button type="button" class="chip" data-i="${i}" aria-pressed="${i === 0}">${i + 1} · ${esc(SHOT_BY_ID[it.shot].short)} · ${fmtTime(it.contact / res.seq.fps + res.seq.t0)}</button>`).join('');
+    refDraft.clip = { video, ...res, strokes, items, shot, hand, timingUnknown };
+    $('ref-stroke-chips').innerHTML = items.map((it, i) => `<button type="button" class="chip" data-i="${i}" aria-pressed="${i === 0}">${i + 1} · ${esc(SHOT_BY_ID[it.shot].short)} · ${fmtTime(res.videoTime(it.contact))}</button>`).join('');
     $('ref-pick').hidden = false;
     await pickRefStroke(0);
   } catch (err) {
@@ -1395,6 +1422,7 @@ $('ref-save').addEventListener('click', async () => {
       shot: d.shot, label: $('ref-player').value.trim() || `${SHOT_BY_ID[d.shot].name} reference`,
       hand: d.analysis.hand, view: $('ref-view').value, stroke: d.stroke, contact: d.analysis.events.contact,
       width: d.width, height: d.height, images: d.images,
+      timingUnknown: clip.timingUnknown, isPrivate: $('ref-private').checked,
     });
     $('ref-pick').hidden = true;
     URL.revokeObjectURL(clip.video.src);
@@ -1440,7 +1468,8 @@ async function bulkImport(files) {
     shot: $('ref-shot').value,
     hand: document.querySelector('input[name="ref-hand"]:checked').value,
     view: $('ref-view').value,
-    timeScale: +$('ref-slowmo').value || 1,
+    ...refClipSpeed(),
+    isPrivate: $('ref-private').checked,
     keepFrames: $('bulk-frames').checked,
     prefix: $('ref-player').value.trim(),
   };
@@ -1561,8 +1590,9 @@ async function importClip(file, filePath, opts, est, signal, onProgress) {
     if (video.duration > MAX_CLIP_SECONDS) return { status: 'skip', text: `Longer than ${MAX_CLIP_TEXT}` };
     const res = await processClip(video, est, { fps: 30, timeScale: opts.timeScale, signal, onProgress });
     const hint = named || 'auto';
-    let contacts = A.detectStrokes(res.seq, { hand: opts.hand, shot: hint, view: opts.view });
-    if (!contacts.length) contacts = A.detectStrokes(res.seq, { hand: opts.hand, shot: hint, view: opts.view, sensitivity: 2.5, relative: 0.3 });
+    const found = findRefStrokes(res.seq, { hand: opts.hand, shot: hint, view: opts.view }, opts.timingUnknown);
+    res.seq = found.seq;
+    const contacts = found.strokes;
     if (!contacts.length) return { status: 'fail', text: 'No swing found' };
     // One reference per clip: the strongest stroke.
     const contact = A.strongestStroke(res.seq, contacts, opts.hand);
@@ -1578,6 +1608,7 @@ async function importClip(file, filePath, opts, est, signal, onProgress) {
         shot, label: `${opts.prefix ? `${opts.prefix} · ` : ''}${base}`.slice(0, 80),
         hand: analysis.hand, view: opts.view, stroke, contact: analysis.events.contact,
         width: res.width, height: res.height, images,
+        timingUnknown: opts.timingUnknown, isPrivate: opts.isPrivate,
       });
     } finally { images?.forEach((b) => b.close?.()); }
     return { status: 'ok', text: `${SHOT_BY_ID[shot].name}${named ? '' : ' (detected)'}` };
@@ -1658,7 +1689,7 @@ async function renderLibrary() {
           <div class="ref-card-body">
             <div class="ref-card-title">${esc(r.label)}</div>
             <div class="ref-card-meta">${r.hand === 'L' ? 'Left' : 'Right'}-handed · ${viewName(r.view)} · ${fmtDate(r.createdAt)}</div>
-            ${r.images?.length ? '' : `<span class="ref-card-badge" title="${r.private || !r.width ? 'Made from keypoint data: there is no video for this reference.' : 'Saved without video frames.'}">Skeleton only</span>`}
+            ${!r.images?.length || r.private || r.timingUnknown ? `<div class="ref-card-badges">${r.images?.length ? '' : `<span class="ref-card-badge" title="${r.id.startsWith('ref_pro_') || !r.width ? 'Made from keypoint data: there is no video for this reference.' : 'Saved without video frames.'}">Skeleton only</span>`}${r.private ? '<span class="ref-card-badge" title="Left out of exports and backups unless you choose to include it.">Private</span>' : ''}${r.timingUnknown ? '<span class="ref-card-badge" title="Slow-motion clip of unknown speed: swing time and hand speed are not compared.">Timing not rated</span>' : ''}</div>` : ''}
             <div class="ref-card-actions">
               <button type="button" class="btn btn-secondary btn-small" data-act="play">${r.images?.length ? 'Play' : 'Play skeleton'}</button>
               <button type="button" class="btn btn-ghost btn-small" data-act="use">Use for ${esc(s.name.toLowerCase())}</button>
@@ -1762,7 +1793,7 @@ $('starter-btn').addEventListener('click', async (e) => {
 async function exportData(msgEl) {
   try {
     const nPrivate = state.refs.filter((r) => r.private).length;
-    const withPrivate = nPrivate > 0 && window.confirm(`Also export your ${nPrivate} private pro ${nPrivate === 1 ? 'reference' : 'references'}?\n\nOnly do this to move them to your own device. Their source data has no licence, so don't share the file. Choose Cancel to leave them out.`);
+    const withPrivate = nPrivate > 0 && window.confirm(`Also export your ${nPrivate} private ${nPrivate === 1 ? 'reference' : 'references'}?\n\nOnly do this to move them to your own device. You don't own their source footage, so don't share the file. Choose Cancel to leave them out.`);
     const data = await store.exportAll({ includePrivate: withPrivate });
     const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
     const a = document.createElement('a');
@@ -1770,7 +1801,7 @@ async function exportData(msgEl) {
     a.download = `stroke-match-${new Date().toISOString().slice(0, 10)}.json`;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-    showMessage(msgEl, `Exported ${data.refs.length} references and ${data.sessions.length} saved analyses${nPrivate && !withPrivate ? ` (${nPrivate} private pro ${nPrivate === 1 ? 'reference' : 'references'} left out)` : ''}. Look for the file in your Downloads.`, 'ok');
+    showMessage(msgEl, `Exported ${data.refs.length} references and ${data.sessions.length} saved analyses${nPrivate && !withPrivate ? ` (${nPrivate} private ${nPrivate === 1 ? 'reference' : 'references'} left out)` : ''}. Look for the file in your Downloads.`, 'ok');
   } catch (e) { showMessage(msgEl, `Export failed: ${e.message}`, 'error'); }
 }
 $('export-btn').addEventListener('click', () => exportData($('library-message')));
