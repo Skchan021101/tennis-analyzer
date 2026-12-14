@@ -174,6 +174,14 @@ up at preparation, contact and finish, and each joint takes the median. On clips
 average, the average scores 6–17 points higher than a single clip of the same player, and still
 scores each player's own clips higher than the other players' average.
 
+Averaging smooths the swing (the clips never line up exactly), so the average's own skeleton moves
+much slower than any real stroke: Federer's forehand average read 7.2 torso lengths a second
+against 9.4 for his typical single clip. An average therefore takes its **forward swing time** from
+the median of its clips. **Hand speed** isn't rated against these pros at all: the dataset was
+tracked by a different pose model on small, motion-blurred broadcast frames, which loses the hand
+at its fastest. Averages imported before version 12 get their swing time from the same player's
+single clips if those are in the library; otherwise import the file again.
+
 Skipped: "neutral" clips (not strokes), the serves (the clips are often not centred on the hit and
 the arms swap places, so contact can't be found), the Roland-Garros backhands (one- or two-handed
 isn't recorded), and any player with fewer than 3 clips of a shot. Each pair folder has the same

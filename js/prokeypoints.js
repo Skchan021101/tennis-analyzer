@@ -240,10 +240,25 @@ export function averageClips(clips, { createdAt = Date.now() } = {}) {
     label: `${player} · ${SHOT_BY_ID[shot].name} · average of ${clips.length} · from behind`.slice(0, 80),
     fps: FPS, width: SIZE, height: SIZE, contact,
     frames: round1(frames),
+    // Speed and timing as the median over the real clips: the averaged
+    // skeleton smooths the swing (the clips never line up exactly), so its
+    // own hand speed is far below any of the strokes it was made from.
+    timing: clipTiming(prepared.map((p) => p.an.metrics)),
     images: [],
     private: true,
     source: SOURCE,
   };
+}
+
+// Metrics that the averaged skeleton can't give honestly.
+export const TIMING_KEYS = ['wristSpeed', 'swingTime'];
+export function clipTiming(metricsList) {
+  const out = {};
+  for (const k of TIMING_KEYS) {
+    const v = median(metricsList.map((m) => m?.[k]).filter((x) => x != null));
+    out[k] = Number.isFinite(v) ? v : null;
+  }
+  return out;
 }
 
 // Turn a set of CSV files into library references: one average per player

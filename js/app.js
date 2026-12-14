@@ -5,7 +5,7 @@ import { openVideo, processClip, extractFrames, MAX_CLIP_SECONDS, MAX_CLIP_TEXT,
 import * as store from './store.js';
 import { StrokeViewer } from './viewer.js';
 import { makeDemoSamples, DEMO_SIZE } from './demo.js';
-import { isKeypointCsv, refsFromKeypointFiles } from './prokeypoints.js';
+import { isKeypointCsv, refsFromKeypointFiles, clipTiming, TIMING_KEYS } from './prokeypoints.js';
 import { summarizeSession, planFrames, SESSION_LIMITS, sessionRecord, progressByShot, GOOD } from './session.js';
 import { LONG_CLIP, MAX_CLIP, SCAN, MEASURE_FPS, strokeSpan, planWindows, confirmStrokes, secondsLeft, fmtLeft } from './longclip.js';
 
@@ -243,9 +243,31 @@ function refreshSetup() {
 const refAnalyses = new Map();
 function refAnalysis(ref) {
   if (!refAnalyses.has(ref.id)) {
-    refAnalyses.set(ref.id, A.analyzeStroke({ frames: ref.frames, fps: ref.fps, contact: ref.contact }, { shot: ref.shot, hand: ref.hand, view: ref.view }));
+    const an = A.analyzeStroke({ frames: ref.frames, fps: ref.fps, contact: ref.contact }, { shot: ref.shot, hand: ref.hand, view: ref.view });
+    if (ref.clipCount > 1) {
+      // An average of many clips: its skeleton swings slower than any real
+      // stroke, so speed and timing come from the clips themselves.
+      const timing = ref.timing || averageTiming(ref);
+      for (const k of TIMING_KEYS) an.metrics[k] = timing?.[k] ?? null;
+    }
+    // The broadcast pro clips were tracked by another pose model on small,
+    // motion-blurred frames, which loses the hand at its fastest, so their
+    // hand speed reads low: don't rate the student's hand speed against it.
+    if (ref.id?.startsWith('ref_pro_')) an.metrics.wristSpeed = null;
+    refAnalyses.set(ref.id, an);
   }
   return refAnalyses.get(ref.id);
+}
+
+// Averages saved before they kept their timing: measure the same player's
+// single clips if they are in the library, otherwise leave speed and timing
+// unrated rather than compare against a misleading value.
+function averageTiming(ref) {
+  // Older clips have no player field: their label starts with the name.
+  const who = (r) => r.player || (r.id?.startsWith('ref_pro_') ? r.label.split(' · ')[0] : null);
+  const clips = state.refs.filter((r) => r.shot === ref.shot && !(r.clipCount > 1) && who(r) && who(r) === who(ref));
+  if (clips.length < 3) return null;
+  return clipTiming(clips.map((r) => A.analyzeStroke({ frames: r.frames, fps: r.fps, contact: r.contact }, { shot: r.shot, hand: r.hand, view: r.view }).metrics));
 }
 
 function refSide(ref) {

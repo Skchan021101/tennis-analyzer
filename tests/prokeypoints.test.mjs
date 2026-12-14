@@ -107,6 +107,20 @@ test('clips of one player and shot are averaged into one reference that matches 
   assert.equal(an(avg).dir, an(clips[0]).dir);
 });
 
+test('an average keeps the hand speed and swing time of its clips, not of its smoothed skeleton', () => {
+  // (With real broadcast clips the averaged skeleton's own hand speed is about
+  // half the clips'; these synthetic clips line up too well to show that.)
+  const files = Array.from({ length: 9 }, (_, i) => ({
+    text: toCsv(fh, 'forehand', { shift: (i % 5) - 2, jitter: 0.03, seed: i + 7 }),
+    path: `dataset/nadal/shots/forehand_${String(i + 1).padStart(3, '0')}.csv`,
+  }));
+  const refs = refsFromKeypointFiles(files, { clips: true }).refs;
+  const avg = refs.find((r) => r.clipCount);
+  const clipSpeeds = refs.filter((r) => !r.clipCount).map((r) => an(r).metrics.wristSpeed).sort((a, b) => a - b);
+  assert.ok(avg.timing.wristSpeed >= clipSpeeds[0] && avg.timing.wristSpeed <= clipSpeeds[clipSpeeds.length - 1]);
+  assert.deepEqual(Object.keys(avg.timing), ['wristSpeed', 'swingTime']);
+});
+
 test('players with fewer than three clips of a shot are not averaged', () => {
   const files = [1, 2].map((i) => ({ text: toCsv(fh, 'forehand', { seed: i }), path: `dataset/alcaraz/shots/forehand_00${i}.csv` }));
   const { refs, skipped } = refsFromKeypointFiles(files);
