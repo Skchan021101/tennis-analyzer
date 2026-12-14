@@ -6,10 +6,10 @@ import * as store from './store.js';
 import { StrokeViewer } from './viewer.js';
 import { makeDemoSamples, DEMO_SIZE } from './demo.js';
 import { isKeypointCsv, refsFromKeypointFiles } from './prokeypoints.js';
-import { summarizeSession, planFrames, SESSION_LIMITS } from './session.js';
+import { summarizeSession, planFrames, SESSION_LIMITS, sessionRecord, progressByShot, GOOD } from './session.js';
 import { LONG_CLIP, MAX_CLIP, SCAN, MEASURE_FPS, strokeSpan, planWindows, confirmStrokes, secondsLeft, fmtLeft } from './longclip.js';
 
-const APP_VERSION = 'Version 11 · session tracker for long clips';
+const APP_VERSION = 'Version 12 · strong points and session progress';
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const viewName = (id) => VIEWS.find((v) => v.id === id)?.name || id;
@@ -417,7 +417,9 @@ async function renderCurrent() {
     }).join('');
   } else pb.hidden = true;
 
-  // Tips
+  // What's working, then what to fix
+  $('works').innerHTML = evalRes.strengths.map((t) => `<li><span>${esc(t.text)}</span></li>`).join('');
+  $('works-box').hidden = !evalRes.strengths.length;
   $('tips').innerHTML = evalRes.tips.length
     ? evalRes.tips.map((t) => `<li><span>${esc(t.text)}</span></li>`).join('')
     : `<li class="good"><span>${evalRes.rated ? 'All checkpoints are within range of ' + esc(refData ? refData.label : 'the guide ranges') + '. Use the overlay to fine-tune the swing shape.' : 'No checkpoints could be measured. Make sure the whole body is visible.'}</span></li>`;
@@ -818,6 +820,9 @@ function renderSessionReview() {
   const box = $('session-review');
   const list = state.liveStrokes;
   if (list.length < 2) { box.hidden = true; return; }
+  const save = $('sr-save');
+  if (save.dataset.n !== String(list.length) || save.dataset.clip !== String(!!state.clip)) { save.disabled = false; save.textContent = 'Save session'; }
+  save.dataset.n = String(list.length); save.dataset.clip = String(!!state.clip);
   const sum = sessionSummary();
   if (state.clip) {
     const d = state.clip.duration;
@@ -834,7 +839,7 @@ function renderSessionReview() {
     const best = g.best ? `<button type="button" class="chip sr-best" data-sr="pick" data-i="${g.best.i}">Best #${g.best.i + 1} · ${unit(g, g.best.value)}</button>` : '';
     const worst = g.worst ? `<button type="button" class="chip sr-worst" data-sr="pick" data-i="${g.worst.i}">Weakest #${g.worst.i + 1} · ${unit(g, g.worst.value)}</button>` : '';
     const vs = g.best && g.worst ? `<button type="button" class="btn btn-secondary sr-vs" data-sr="vs" data-best="${g.best.i}" data-worst="${g.worst.i}">Weakest vs best</button>` : '';
-    return `<div class="sr-row"><div class="sr-shot"><b>${esc(name)}</b><span>${g.count} ${g.count === 1 ? 'stroke' : 'strokes'}${avg}</span></div><div class="sr-actions">${best}${worst}${vs}</div></div>`;
+    return `<div class="sr-row"><div class="sr-shot"><b>${esc(name)}</b><span>${g.count} ${g.count === 1 ? 'stroke' : 'strokes'}${avg}</span>${trendLine(g)}</div><div class="sr-actions">${best}${worst}${vs}</div></div>`;
   }).join('');
   const notes = [];
   if (sum.groups.some((g) => g.metric === 'checkpoints')) notes.push('Shots without a pro reference are ranked by checkpoints on target.');
@@ -844,6 +849,41 @@ function renderSessionReview() {
   renderStrokeList();
   box.hidden = false;
 }
+
+// How the shot changed through the session, and its best run of good strokes.
+function trendLine(g) {
+  const parts = [];
+  if (g.trend) {
+    const { n, first, last, change } = g.trend;
+    const u = g.metric === 'match' ? '' : '%';
+    const word = change >= 3 ? 'better' : change <= -3 ? 'worse' : 'about the same';
+    parts.push(`<span class="sr-trend ${change >= 3 ? 'up' : change <= -3 ? 'down' : ''}">First ${n} → last ${n}: ${first}${u} → ${last}${u} (${change > 0 ? '+' : ''}${change}, ${word})</span>`);
+  }
+  if (g.streak) parts.push(`<span>Best run: ${g.streak.length} good strokes in a row (#${g.streak.from + 1}–#${g.streak.to + 1})</span>`);
+  return parts.join('');
+}
+
+// Keep the whole session in History: each shot's summary and every stroke's
+// result (no video), so a student's progress can be followed week by week.
+$('sr-save').addEventListener('click', async (e) => {
+  const btn = e.currentTarget;
+  const list = state.liveStrokes;
+  if (list.length < 2) return;
+  const strokes = list.map((x) => ({ shot: x.shot || x.current?.shot, score: x.score ?? null, onTarget: x.onTarget || 0, rated: x.rated || 0 }));
+  const duration = state.clip ? state.clip.duration : (list[list.length - 1].createdAt - list[0].createdAt) / 1000;
+  const rec = sessionRecord(strokes, sessionSummary(), {
+    id: store.newId('ses'), createdAt: Date.now(), student: state.student || 'Student',
+    source: state.clip ? 'clip' : 'live', view: state.view, hand: state.hand, duration: Math.round(duration),
+  });
+  try {
+    await store.put('sessions', rec);
+    state.sessions.push(rec);
+    refreshSetup();
+    btn.textContent = 'Saved';
+    btn.disabled = true;
+    showMessage($('analyze-message'), `Saved this session (${rec.total} strokes) to ${rec.student}'s history. History shows how they progress from session to session.`, 'ok');
+  } catch (err) { showMessage($('analyze-message'), `Couldn't save: ${err.message}`, 'error'); }
+});
 
 // Every stroke of the session, to check the shot type, remove a wrong one or
 // open it.
@@ -1167,7 +1207,7 @@ $('save-session').addEventListener('click', async () => {
     refId: ref?.id || null, refLabel: ref?.label || null,
     score: c.comparison?.score ?? null, phases: c.comparison?.phases || null,
     onTarget: c.evaluation.onTarget, rated: c.evaluation.rated,
-    metrics: c.analysis.metrics, tips: c.evaluation.tips.map((t) => t.text),
+    metrics: c.analysis.metrics, tips: c.evaluation.tips.map((t) => t.text), strengths: c.evaluation.strengths.map((t) => t.text),
     thumb: await contactThumb(c),
     // The stroke itself, so it can be reopened frame by frame: the whole
     // capture window (so the shot can still be changed), and its video.
@@ -1727,6 +1767,98 @@ $('import-input').addEventListener('change', async (e) => {
 
 // ---------- history ----------
 const thumbUrls = [];
+// A saved session: its size and each shot's average and trend.
+function sessionRow(s) {
+  const shots = (s.groups || []).map((g) => {
+    const name = SHOT_BY_ID[g.shot]?.short || g.shot;
+    const avg = g.avg == null ? '' : ` · ${g.metric === 'match' ? `avg ${g.avg}` : `${g.avg}% on target`}`;
+    const tr = g.trend ? ` (${g.trend.change > 0 ? '+' : ''}${g.trend.change} first to last)` : '';
+    return `${esc(name)} ${g.count}${avg}${tr}`;
+  }).join(' · ');
+  const len = s.duration ? ` · ${s.duration < 90 ? `${s.duration} s` : `${Math.round(s.duration / 60)} min`}` : '';
+  return `<div class="history-row session-row" data-id="${s.id}">
+    <div class="session-badge">${s.total}<small>strokes</small></div>
+    <div class="history-main">
+      <div class="history-title">Session · ${esc(s.student)}</div>
+      <div class="history-meta">${fmtDate(s.createdAt)} · ${s.source === 'live' ? 'live camera' : 'clip'}${len}</div>
+      <div class="history-meta">${shots}</div>
+    </div>
+    <div class="history-actions"><button type="button" class="btn btn-danger btn-small" data-act="delete">Delete</button></div>
+  </div>`;
+}
+
+// One student's progress: a small chart per shot of each saved session's
+// average, oldest to newest.
+function renderProgress(student) {
+  const box = $('progress-box');
+  const any = state.sessions.some((r) => r.kind === 'session');
+  if (!any) { box.hidden = true; return; }
+  box.hidden = false;
+  const charts = $('progress-charts');
+  if (!student) {
+    $('progress-title').textContent = 'Progress';
+    $('progress-note').textContent = 'Choose a student above to see their progress from session to session.';
+    charts.innerHTML = '';
+    return;
+  }
+  const prog = progressByShot(state.sessions, student, SHOTS.map((x) => x.id));
+  $('progress-title').textContent = `Progress · ${student}`;
+  const n = new Set(prog.flatMap((p) => p.points.map((q) => q.id))).size;
+  $('progress-note').textContent = !prog.length
+    ? `No saved sessions for ${student} yet. Use "Save session" in the session review after a drill or a clip.`
+    : `Each point is one saved session: the average of that shot's strokes.${n < 2 ? ' Save another session to see a trend.' : ''} Hover or tap a point for details.`;
+  charts.innerHTML = prog.map(progressChart).join('');
+}
+
+const fmtDay = (t) => new Date(t).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+
+function progressChart({ shot, metric, points }) {
+  const W = 300, H = 140, L = 28, R = 34, T = 10, B = 22;
+  const t0 = points[0].t, t1 = points[points.length - 1].t;
+  const x = (t) => (t1 > t0 ? L + ((t - t0) / (t1 - t0)) * (W - L - R) : (L + W - R) / 2);
+  // The scale runs to 100; it starts at 50, or lower when a session was
+  // below that, so a change of a few points can still be seen.
+  const lo = Math.max(0, Math.min(50, Math.floor((Math.min(...points.map((p) => p.value)) - 5) / 10) * 10));
+  const y = (v) => T + (1 - (Math.max(lo, Math.min(100, v)) - lo) / (100 - lo)) * (H - T - B);
+  const unit = metric === 'match' ? 'match score' : '% of checkpoints on target';
+  const grid = [lo, Math.round((lo + 100) / 2), 100].map((v) => `<line class="grid" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text class="axis" x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`).join('');
+  const line = points.length > 1 ? `<polyline class="line" points="${points.map((p) => `${x(p.t).toFixed(1)},${y(p.value).toFixed(1)}`).join(' ')}"/>` : '';
+  const dots = points.map((p, k) => `<circle class="hit" r="12" cx="${x(p.t)}" cy="${y(p.value)}" tabindex="0" role="img" aria-label="${esc(`${fmtDay(p.t)}: ${p.value}${metric === 'match' ? '' : '%'}, ${p.count} strokes`)}" data-k="${k}" data-tip="${esc(`${fmtDate(p.t)} · ${metric === 'match' ? `match ${p.value}` : `${p.value}% on target`} · ${p.count} ${p.count === 1 ? 'stroke' : 'strokes'}`)}"/><circle class="dot" r="4" cx="${x(p.t)}" cy="${y(p.value)}"/>`).join('');
+  const last = points[points.length - 1];
+  const lastLabel = `<text class="last" x="${x(last.t) + 8}" y="${y(last.value) + 4}">${last.value}${metric === 'match' ? '' : '%'}</text>`;
+  const xLabels = `<text class="axis" x="${L}" y="${H - 6}">${fmtDay(t0)}</text>${t1 > t0 ? `<text class="axis" x="${W - R}" y="${H - 6}" text-anchor="end">${fmtDay(t1)}</text>` : ''}`;
+  return `<figure class="pchart"><h3>${esc(SHOT_BY_ID[shot]?.name || shot)} <span>· ${unit}</span></h3>
+    <svg viewBox="0 0 ${W} ${H}" role="group" aria-label="${esc(`${SHOT_BY_ID[shot]?.name || shot}, ${unit}, ${points.length} sessions`)}">${grid}${line}${dots}${lastLabel}${xLabels}</svg>
+    <div class="pchart-tip" hidden></div></figure>`;
+}
+
+function showChartTip(hit) {
+  const fig = hit.closest('.pchart');
+  const tip = fig.querySelector('.pchart-tip');
+  const svg = fig.querySelector('svg');
+  const box = svg.getBoundingClientRect(), fbox = fig.getBoundingClientRect();
+  const k = box.width / svg.viewBox.baseVal.width;
+  tip.textContent = hit.dataset.tip;
+  const cx = hit.cx.baseVal.value;
+  tip.style.left = `${box.left - fbox.left + cx * k}px`;
+  // Keep the tip inside the chart near its left and right edges.
+  const f = cx / svg.viewBox.baseVal.width;
+  tip.style.transform = `translate(${f > 0.66 ? 'calc(-100% + 16px)' : f < 0.34 ? '-16px' : '-50%'}, calc(-100% - 10px))`;
+  tip.style.top = `${box.top - fbox.top + hit.cy.baseVal.value * k}px`;
+  tip.hidden = false;
+  fig.querySelectorAll('.dot.on').forEach((d) => d.classList.remove('on'));
+  hit.nextElementSibling?.classList.add('on');
+}
+function hideChartTip(fig) {
+  if (!fig) return;
+  fig.querySelector('.pchart-tip').hidden = true;
+  fig.querySelectorAll('.dot.on').forEach((d) => d.classList.remove('on'));
+}
+$('progress-charts').addEventListener('pointerover', (e) => { const h = e.target.closest('.hit'); if (h) showChartTip(h); });
+$('progress-charts').addEventListener('pointerout', (e) => { const h = e.target.closest('.hit'); if (h) hideChartTip(h.closest('.pchart')); });
+$('progress-charts').addEventListener('focusin', (e) => { const h = e.target.closest('.hit'); if (h) showChartTip(h); });
+$('progress-charts').addEventListener('focusout', (e) => hideChartTip(e.target.closest('.pchart')));
+
 function renderHistory() {
   thumbUrls.splice(0).forEach((u) => URL.revokeObjectURL(u));
   const filter = $('history-filter');
@@ -1735,11 +1867,13 @@ function renderHistory() {
   filter.innerHTML = '<option value="">All students</option>' + names.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
   filter.value = names.includes(cur) ? cur : '';
   const rows = state.sessions.filter((s) => !filter.value || s.student === filter.value).sort((a, b) => b.createdAt - a.createdAt);
+  renderProgress(filter.value || (names.length === 1 ? names[0] : ''));
   if (!rows.length) {
-    $('history-list').innerHTML = '<p class="empty">Nothing saved yet. After analyzing a stroke, use "Save to history".</p>';
+    $('history-list').innerHTML = '<p class="empty">Nothing saved yet. After analyzing a stroke, use "Save to history"; after a drill or a clip, use "Save session" in the session review.</p>';
     return;
   }
   $('history-list').innerHTML = rows.map((s) => {
+    if (s.kind === 'session') return sessionRow(s);
     let src = '';
     if (s.thumb) { src = URL.createObjectURL(s.thumb); thumbUrls.push(src); }
     const score = s.score != null ? `${s.score}<small>match</small>` : `${s.onTarget}/${s.rated}<small>on target</small>`;

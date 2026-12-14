@@ -25,9 +25,12 @@ with TensorFlow.js.
   review lists each shot with its stroke count, average score, and the best and weakest stroke. **Weakest vs best** plays
   the student's weakest stroke beside their own best one, with coaching points, so they can see the
   difference straight away. Scores are match scores with your references; a shot with no reference
-  is ranked by checkpoints on target. **Every stroke** lists the whole session (shot, time and
+  is ranked by checkpoints on target. Each shot also shows its **trend** (the first 10 strokes
+  against the last 10, or the first and last half of a shorter session) and its **best run** of
+  good strokes in a row (75 or more). **Every stroke** lists the whole session (shot, time and
   score): tap one to open it, correct a wrong shot type, or remove one that wasn't a real swing.
-  **New session** clears it for the next student. To keep memory
+  **Save session** keeps the whole session (stroke count, each shot's average, trend and best run)
+  in the student's history. **New session** clears it for the next student. To keep memory
   in check, the newest 8 strokes keep ready-to-play video, the newest 60 (plus each shot's best and
   weakest) keep it compressed, and older strokes keep the skeleton only, which still compares fully.
 - **Clips.** Upload a video, or record one with the phone's camera app, up to 20 minutes: a single
@@ -62,6 +65,8 @@ with TensorFlow.js.
     slower student swing still matches the pro's at each phase.
   - You get a 0–100 match score with a score for each phase.
   - Side-by-side video with skeletons, or both skeletons overlaid.
+  - **What's working:** up to two checkpoints that are on target, so there is something to keep
+    as well as something to fix.
   - Up to three coaching points, plus a checkpoint table: knee bend, elbow at contact, contact
     height, contact in front, finish height, take-back, shoulder rotation, trunk lean, stance,
     swing time, hand speed, and the tossing arm on serves. With a front or behind camera, the
@@ -71,7 +76,10 @@ with TensorFlow.js.
   shot.
 - **History.** Save analyses per student to track progress. Each saved stroke keeps its movement,
   and its video unless "Keep the video when saving" is turned off (about 1–2 MB per stroke), so
-  **Replay** in History reopens it frame by frame with the comparison.
+  **Replay** in History reopens it frame by frame with the comparison. Saved sessions appear
+  there too. Choose a student to see a **Progress** chart for each shot: one point per saved
+  session (its average score), oldest to newest, so you can show the student how they are
+  improving.
 - **Export and back up.** **Export library and history** (in the Pro library and on the History
   page) saves everything to one JSON file. Keep it as a backup, or use **Import a backup** to move
   it to another device or share it with another coach.

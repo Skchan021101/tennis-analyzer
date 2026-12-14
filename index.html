@@ -145,6 +145,7 @@
         <div class="sr-head">
           <h2 class="card-title" id="sr-title">Session review</h2>
           <span class="sr-meta" id="sr-meta"></span>
+          <button type="button" class="btn btn-secondary btn-small" id="sr-save">Save session</button>
           <button type="button" class="btn btn-ghost" id="sr-clear">New session</button>
         </div>
         <div class="sr-rows" id="sr-rows"></div>
@@ -190,6 +191,10 @@
             </div>
           </div>
           <div class="result-side">
+            <section aria-labelledby="works-title" id="works-box" hidden>
+              <h3 id="works-title" class="section-title">What's working</h3>
+              <ul class="tips works" id="works"></ul>
+            </section>
             <section aria-labelledby="tips-title">
               <h3 id="tips-title" class="section-title">Coaching points</h3>
               <ol class="tips" id="tips"></ol>
@@ -334,7 +339,7 @@
     <section id="view-history" class="view" aria-labelledby="history-title" hidden>
       <div class="view-head">
         <h1 id="history-title">History</h1>
-        <p class="lede">Saved analyses, newest first. Scores compare against the reference used at the time.</p>
+        <p class="lede">Saved strokes and sessions, newest first. Scores compare against the reference used at the time. Choose a student to see their progress from session to session.</p>
       </div>
       <div class="history-tools">
         <label class="field narrow"><span class="label">Student</span><select id="history-filter"><option value="">All students</option></select></label>
@@ -344,6 +349,11 @@
         </button>
       </div>
       <div class="message" id="history-message" role="status" hidden></div>
+      <section class="card progress-box" id="progress-box" aria-labelledby="progress-title" hidden>
+        <h2 class="card-title" id="progress-title">Progress</h2>
+        <p class="hint" id="progress-note"></p>
+        <div class="progress-charts" id="progress-charts"></div>
+      </section>
       <div id="history-list" class="history-list"></div>
     </section>
   </main>

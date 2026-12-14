@@ -150,3 +150,21 @@ test('checkpoints that a front or behind camera cannot measure are left out', ()
   const side = A.analyzeStroke(stroke, { shot: 'forehand', hand: 'R', view: 'side' });
   assert.ok(side.metrics.contactElbow != null && side.metrics.loadKnee != null);
 });
+
+test('evaluate names up to two strong points, reference checks first', () => {
+  const mk = (kind) => {
+    const seq = A.buildSequence(makeDemoSamples(kind), { fps: 30, ...DEMO_SIZE });
+    const c = A.detectStrokes(seq, { hand: 'R', shot: 'forehand' })[0];
+    return A.analyzeStroke(A.cutStroke(seq, c, 'forehand'), { shot: 'forehand', hand: 'R' }).metrics;
+  };
+  const pro = mk('pro');
+  const same = A.evaluate(pro, pro, 'forehand', 'the reference');
+  assert.equal(same.strengths.length, 2);
+  for (const s of same.strengths) {
+    assert.equal(same.rows.find((r) => r.key === s.key).status, 'good');
+    assert.match(s.text, /on target \(the reference: /);
+  }
+  const guide = A.evaluate(mk('student'), null, 'forehand', 'the reference');
+  assert.ok(guide.strengths.every((s) => /guide range/.test(s.text)));
+  assert.ok(guide.strengths.length <= Math.min(2, guide.onTarget));
+});
