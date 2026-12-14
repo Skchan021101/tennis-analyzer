@@ -361,3 +361,14 @@ export class StrokeViewer {
     this.ro.disconnect();
   }
 }
+
+// Draw one side (student or reference) at frame index idx onto a canvas of
+// any size, the same way the viewer does: used by the coach video.
+export const SIDE_COLORS = { student: COLORS.student, ref: COLORS.ref };
+export function drawSide(canvas, side, idx, color, { phases = ['Preparation', 'Contact', 'Finish'], skeleton = true } = {}) {
+  if (!side.images?.length && !side.box) side.box = bbox(side.frames);
+  const v = Object.create(StrokeViewer.prototype);
+  v.showSkeleton = skeleton;
+  v.phases = phases;
+  v.drawPanel(canvas, side, idx, color);
+}

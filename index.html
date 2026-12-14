@@ -146,6 +146,7 @@
           <h2 class="card-title" id="sr-title">Session review</h2>
           <span class="sr-meta" id="sr-meta"></span>
           <button type="button" class="btn btn-secondary btn-small" id="sr-save">Save session</button>
+          <button type="button" class="btn btn-secondary btn-small" id="sr-report">Player report</button>
           <button type="button" class="btn btn-ghost" id="sr-clear">New session</button>
         </div>
         <div class="sr-rows" id="sr-rows"></div>
@@ -211,8 +212,20 @@
             </section>
             <div class="result-actions">
               <button type="button" class="btn btn-primary" id="save-session">Save to history</button>
+              <button type="button" class="btn btn-secondary" id="make-video">Coach video</button>
+              <button type="button" class="btn btn-secondary" id="make-report">Player report</button>
               <button type="button" class="btn btn-secondary" id="save-as-ref">Save as pro reference</button>
               <button type="button" class="btn btn-danger" id="discard-stroke">Discard this stroke</button>
+            </div>
+            <div class="video-panel" id="video-panel" hidden>
+              <div class="progress-head"><span id="video-text"></span><button type="button" class="btn btn-ghost btn-small" id="video-cancel">Cancel</button></div>
+              <canvas id="video-canvas" aria-label="Coach video being recorded"></canvas>
+              <video id="video-out" controls playsinline hidden></video>
+              <div class="row-gap" id="video-actions" hidden>
+                <button type="button" class="btn btn-primary btn-small" id="video-share" hidden>Share</button>
+                <a class="btn btn-secondary btn-small" id="video-download" download>Download</a>
+                <button type="button" class="btn btn-ghost btn-small" id="video-close">Close</button>
+              </div>
             </div>
             <label class="check" id="keep-video-row"><input type="checkbox" id="keep-video" checked> Keep the video when saving, so it can be replayed frame by frame later (about 1–2 MB per stroke; without it the skeleton still replays)</label>
             <div class="inline-form" id="save-ref-form" hidden>
@@ -359,6 +372,16 @@
       <div id="history-list" class="history-list"></div>
     </section>
   </main>
+
+  <!-- Player report: a printable page over the app. -->
+  <div class="report-view" id="report-view" hidden>
+    <div class="report-toolbar">
+      <button type="button" class="btn btn-primary" id="report-print">Print or save as PDF</button>
+      <button type="button" class="btn btn-ghost" id="report-close">Close</button>
+      <span class="report-hint">Tap any text to edit it before printing.</span>
+    </div>
+    <article class="report-page" id="report-page"></article>
+  </div>
 
   <footer class="foot">
     <p>Runs entirely in this browser. Video never leaves the device. Pose model: MoveNet (Google, Apache 2.0). <span id="app-version"></span></p>

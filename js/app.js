@@ -7,9 +7,11 @@ import { StrokeViewer } from './viewer.js';
 import { makeDemoSamples, DEMO_SIZE } from './demo.js';
 import { isKeypointCsv, refsFromKeypointFiles, clipTiming, TIMING_KEYS } from './prokeypoints.js';
 import { summarizeSession, planFrames, SESSION_LIMITS, sessionRecord, progressByShot, GOOD } from './session.js';
+import { videoSupported, recordCoachVideo, extFor } from './coachvideo.js';
+import { aggregateFindings } from './report.js';
 import { LONG_CLIP, MAX_CLIP, SCAN, MEASURE_FPS, strokeSpan, planWindows, confirmStrokes, secondsLeft, fmtLeft } from './longclip.js';
 
-const APP_VERSION = 'Version 12 · strong points and session progress';
+const APP_VERSION = 'Version 12 · session progress, coach video and player report';
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const viewName = (id) => VIEWS.find((v) => v.id === id)?.name || id;
@@ -356,6 +358,7 @@ $('shot-pick').addEventListener('click', (e) => {
 
 async function renderCurrent() {
   const c = state.current;
+  if (videoFor && videoFor !== c) { closeVideo(); videoFor = null; }
   if (!c) { $('result').hidden = true; return; }
   const isDemo = c.source === 'demo';
   const shotId = isDemo ? 'forehand' : c.shot;
@@ -1965,6 +1968,164 @@ $('history-list').addEventListener('click', async (e) => {
   state.sessions = state.sessions.filter((s) => s.id !== id);
   renderHistory();
 });
+
+// ---------- coach video ----------
+let videoAbort = null, videoUrl = null, videoFile = null, videoFor = null;
+const fileSafe = (s) => String(s).normalize('NFKD').replace(/[^\w-]+/g, '-').replace(/^-+|-+$/g, '').toLowerCase() || 'student';
+const brandText = () => (prefs.coach ? `${prefs.coach} · Stroke Match` : 'Stroke Match');
+
+function closeVideo() {
+  videoAbort?.abort();
+  $('video-panel').hidden = true;
+  $('video-out').removeAttribute('src');
+  if (videoUrl) URL.revokeObjectURL(videoUrl);
+  videoUrl = null; videoFile = null;
+}
+
+$('make-video').addEventListener('click', async () => {
+  const c = state.current;
+  if (!c || !viewer.student || videoAbort) return;
+  if (!videoSupported()) {
+    showMessage($('analyze-message'), "This browser can't record video. Use Safari on iPhone or iPad, or Chrome.", 'error');
+    return;
+  }
+  closeVideo();
+  videoFor = c;
+  const ev = c.evaluation, cmp = c.comparison;
+  const shotName = SHOT_BY_ID[c.source === 'demo' ? 'forehand' : c.shot]?.name || 'Stroke';
+  const student = viewer.student.label || 'Student';
+  const day = new Date(c.createdAt || Date.now()).toLocaleDateString(undefined, { dateStyle: 'medium' });
+  const data = {
+    student: viewer.student, ref: viewer.ref, phases: viewer.phases,
+    title: `${student} · ${shotName}`,
+    subtitle: viewer.ref ? `Compared with ${viewer.ref.label} · ${day}` : `Checked against guide ranges · ${day}`,
+    scoreText: cmp ? `Match ${cmp.score}` : ev.rated ? `${ev.onTarget}/${ev.rated} on target` : '',
+    scoreColor: cmp ? (cmp.score >= 75 ? '#2e8b57' : cmp.score >= 55 ? '#b7791f' : '#c0504d') : '#2f6f9f',
+    works: ev.strengths.map((t) => t.text), tips: ev.tips.map((t) => t.text), brand: brandText(),
+  };
+  const panel = $('video-panel'), canvas = $('video-canvas');
+  panel.hidden = false; canvas.hidden = false; $('video-out').hidden = true; $('video-actions').hidden = true; $('video-cancel').hidden = false;
+  panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  $('make-video').disabled = true;
+  videoAbort = new AbortController();
+  try {
+    const blob = await recordCoachVideo(canvas, data, {
+      signal: videoAbort.signal,
+      onProgress: (p, total) => { $('video-text').textContent = `Recording the coach video: ${Math.round(p * total)} of ${Math.round(total)} s. Keep this screen open.`; },
+    });
+    const name = `${fileSafe(student)}-${fileSafe(shotName)}-${new Date().toISOString().slice(0, 10)}.${extFor(blob.type)}`;
+    videoFile = new File([blob], name, { type: blob.type });
+    videoUrl = URL.createObjectURL(blob);
+    const out = $('video-out');
+    out.src = videoUrl; out.hidden = false; canvas.hidden = true;
+    $('video-download').href = videoUrl; $('video-download').download = name;
+    $('video-share').hidden = !(navigator.canShare && navigator.canShare({ files: [videoFile] }));
+    $('video-actions').hidden = false; $('video-cancel').hidden = true;
+    $('video-text').textContent = `Coach video ready (${(blob.size / 1e6).toFixed(1)} MB, ${extFor(blob.type).toUpperCase()}).${$('video-share').hidden ? ' Download it to send it.' : ''}`;
+  } catch (e) {
+    if (e.name === 'AbortError') panel.hidden = true;
+    else $('video-text').textContent = `Couldn't make the video: ${e.message || e}`;
+    $('video-cancel').hidden = true; $('video-actions').hidden = false; $('video-download').hidden = !videoUrl;
+  } finally {
+    videoAbort = null;
+    $('make-video').disabled = false;
+    $('video-download').hidden = !videoUrl;
+  }
+});
+$('video-cancel').addEventListener('click', () => videoAbort?.abort());
+$('video-close').addEventListener('click', closeVideo);
+$('video-share').addEventListener('click', async () => {
+  if (!videoFile) return;
+  try { await navigator.share({ files: [videoFile], title: videoFile.name }); } catch (e) { if (e.name !== 'AbortError') $('video-text').textContent = `Couldn't share: ${e.message}`; }
+});
+
+// ---------- player report ----------
+// The strokes the report covers: the whole session when the stroke on screen
+// belongs to it (or nothing is open), otherwise just the stroke on screen.
+function reportStrokes() {
+  const c = state.current;
+  const session = state.liveStrokes.filter((e) => e.current).map((e) => e.current);
+  if (session.length && (!c || sessionEntry(c) || c.vs)) return { list: session, session: true };
+  return { list: c && c.source !== 'demo' ? [c] : [], session: false };
+}
+
+function buildReport() {
+  const { list, session } = reportStrokes();
+  if (!list.length) return null;
+  const order = SHOTS.map((s) => s.id);
+  const items = list.map((c) => {
+    const ref = refForShot(c.analysis, c.shot);
+    const res = A.evaluate(c.analysis.metrics, ref ? refAnalysis(ref).metrics : null, c.shot, 'the reference', state.view);
+    const cmp = ref ? A.compareStrokes(c.analysis, refAnalysis(ref)) : null;
+    return { shot: c.shot, rows: res.rows, score: cmp?.score ?? null, onTarget: res.onTarget, rated: res.rated };
+  });
+  const student = (session ? state.student : list[0].student || state.student) || 'Student';
+  const summary = summarizeSession(items, order);
+  const findings = aggregateFindings(items, order);
+  const prog = progressByShot(state.sessions, student, order).filter((p) => summary.groups.some((g) => g.shot === p.shot)).slice(0, 2);
+  const nSessions = new Set(progressByShot(state.sessions, student, order).flatMap((p) => p.points.map((q) => q.id))).size;
+  let when = list[0].createdAt || Date.now();
+  const source = session ? (state.clip ? `clip, ${state.clip.duration < 90 ? `${Math.round(state.clip.duration)} s` : `${Math.round(state.clip.duration / 60)} min`}` : 'live camera') : list[0].source === 'history' ? 'saved stroke' : 'one stroke';
+  if (list[0].source === 'history') when = list[0].createdAt;
+  return { student, when, source, n: list.length, summary, findings, prog, nSessions };
+}
+
+function reportHtml(r) {
+  const shotName = (id) => SHOT_BY_ID[id]?.name || id;
+  const rows = r.summary.groups.map((g) => {
+    const avg = g.avg == null ? '–' : g.metric === 'match' ? `${g.avg}` : `${g.avg}% on target`;
+    const tr = g.trend ? `${g.trend.first} → ${g.trend.last} (${g.trend.change > 0 ? '+' : ''}${g.trend.change})` : '–';
+    const run = g.streak ? `${g.streak.length} in a row` : '–';
+    return `<tr><th scope="row">${esc(shotName(g.shot))}</th><td>${g.count}</td><td>${avg}</td><td>${tr}</td><td>${run}</td></tr>`;
+  }).join('');
+  const many = r.n > 1;
+  const works = r.findings.works.map((w) => `<li>${esc(`${w.label}${r.summary.groups.length > 1 ? ` (${shotName(w.shot).toLowerCase()})` : ''}: ${w.studentText}, on target${many ? ` in ${w.count} of ${w.rated}` : ''}.`)}</li>`).join('')
+    || '<li>Add a note on what is going well.</li>';
+  const fixes = r.findings.fixes.map((f, i) => `
+    <div class="rp-fix">
+      <p class="rp-fix-text"><b>${i + 1}.</b> <span contenteditable="true">${esc(f.text)}${many ? ` Seen in ${f.count} of ${f.rated} ${esc(shotName(f.shot).toLowerCase())}s.` : ''}</span></p>
+      ${f.drill ? `<div class="rp-drill"><div class="rp-drill-name">Drill: <span contenteditable="true">${esc(f.drill.name)}</span> · <span contenteditable="true">${esc(f.drill.dose)}</span></div><p contenteditable="true">${esc(f.drill.how)}</p></div>` : ''}
+    </div>`).join('') || '<p contenteditable="true">No checkpoint stood out as needing work. Add the focus for next lesson here.</p>';
+  const charts = r.prog.length
+    ? `<div class="progress-charts">${r.prog.map(progressChart).join('')}</div><p class="rp-small">${r.nSessions < 2 ? 'One saved session so far: save more sessions to see a trend.' : `Each point is one saved session (${r.nSessions} so far).`}</p>`
+    : '<p class="rp-small">No saved sessions yet. Use "Save session" in the session review to track progress from lesson to lesson.</p>';
+  return `
+    <header class="rp-head">
+      <div>
+        <div class="rp-eyebrow">Player report</div>
+        <h1 contenteditable="true">${esc(r.student)}</h1>
+        <div class="rp-meta">${esc(new Date(r.when).toLocaleDateString(undefined, { dateStyle: 'long' }))} · ${r.n} ${r.n === 1 ? 'stroke' : 'strokes'} · ${esc(r.source)}</div>
+      </div>
+      <div class="rp-coach"><span contenteditable="true" id="rp-coach" data-placeholder="Coach or academy name">${esc(prefs.coach || '')}</span><small>Stroke Match</small></div>
+    </header>
+    <table class="rp-table"><thead><tr><th scope="col">Shot</th><th scope="col">Strokes</th><th scope="col">Average</th><th scope="col">${many ? 'First → last' : 'Trend'}</th><th scope="col">Best run</th></tr></thead><tbody>${rows}</tbody></table>
+    <div class="rp-cols">
+      <section><h2>What's working</h2><ul class="rp-works" contenteditable="true">${works}</ul></section>
+      <section><h2>Work on</h2>${fixes}</section>
+    </div>
+    <section class="rp-progress"><h2>Progress</h2>${charts}</section>
+    <section class="rp-notes-sec"><h2>Coach's notes</h2><div class="rp-notes" contenteditable="true" data-placeholder="Tap to add notes for the student or parents."></div></section>
+    <footer class="rp-foot">Measured from video with body tracking (Stroke Match). Average is the match score with the reference (0–100), or the share of checkpoints on target. Angles are estimates; hand speed is not racquet speed.</footer>`;
+}
+
+function openReport() {
+  const r = buildReport();
+  if (!r) { showMessage($('analyze-message'), 'Analyze a stroke or a session first, then make the report.', 'error'); return; }
+  $('report-page').innerHTML = reportHtml(r);
+  $('report-view').hidden = false;
+  document.body.classList.add('report-open');
+  $('report-view').scrollTop = 0;
+  $('rp-coach').addEventListener('input', (e) => { prefs.coach = e.target.textContent.trim(); savePrefs(); });
+}
+function closeReport() {
+  $('report-view').hidden = true;
+  document.body.classList.remove('report-open');
+}
+$('make-report').addEventListener('click', openReport);
+$('sr-report').addEventListener('click', openReport);
+$('report-close').addEventListener('click', closeReport);
+$('report-print').addEventListener('click', () => window.print());
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('report-view').hidden) closeReport(); });
 
 // ---------- boot ----------
 buildSetup();

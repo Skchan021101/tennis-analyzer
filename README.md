@@ -74,6 +74,17 @@ with TensorFlow.js.
     out because a single camera can't measure them from there.
 - **Without a reference,** the same checkpoints are checked against rough guide ranges for each
   shot.
+- **Coach video.** **Coach video** under a result records an 18–25 second clip to send to the
+  student: a title card, the stroke at real speed, again at quarter speed with a pause at contact
+  (what's working and the main fix), and a summary card. It shows the skeleton over the video, side
+  by side with the reference or with the student's best stroke. It is MP4 where the browser can
+  record it (Safari, recent Chrome), otherwise WebM; **Share** sends it straight to WhatsApp, Mail
+  and so on where the phone allows. Keep the screen on while it records.
+- **Player report.** **Player report** (in the session review or under a result) makes a one-page
+  report: strokes, average, first-to-last trend and best run per shot, what's working most of the
+  time, the one or two fixes seen most often, each with a drill, the student's progress chart and
+  your notes. Every line can be edited before you print it or save it as a PDF. The drills in
+  `js/drills.js` are a starting set; your name is remembered for the next report.
 - **History.** Save analyses per student to track progress. Each saved stroke keeps its movement,
   and its video unless "Keep the video when saving" is turned off (about 1–2 MB per stroke), so
   **Replay** in History reopens it frame by frame with the comparison. Saved sessions appear
@@ -262,6 +273,8 @@ generated strokes. They need Node 22 or later.
 | File | Role |
 | --- | --- |
 | `js/pose.js` | MoveNet in TensorFlow.js. Thunder (accurate) is used for clips and Lightning (fast) for the live camera and for scanning long clips. A crop region follows the player, so a small figure in a wide shot still gets enough pixels. |
+| `js/coachvideo.js` | Coach video: draws the stroke with skeletons and coaching notes onto a canvas and records it. |
+| `js/report.js`, `js/drills.js` | Player report: pools a session's checkpoints into strengths and fixes, with a starter drill for each fix. |
 | `js/session.js` | Session review: picks each shot's best and weakest stroke, and decides which strokes keep their video frames. |
 | `js/longclip.js` | Plans the two passes for long clips: scan settings, the window measured around each swing, matching scan hits to measured strokes, and the time-left estimate. |
 | `js/capture.js` | Steps through clips frame by frame. The live camera loop keeps a 5.5-second buffer and confirms each stroke 1.6 s after its hand-speed peak, so a hit that follows the preparation replaces it. |
