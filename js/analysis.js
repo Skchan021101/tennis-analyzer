@@ -715,7 +715,15 @@ export function evaluate(studentMetrics, refMetrics, shotId, refName = 'the pro'
         .replaceAll('{s}', r.studentText).replaceAll('{t}', t).replaceAll('{ref}', ref);
       return { key: r.key, status: r.status, text };
     });
-  return { rows, tips, onTarget: rows.filter((r) => r.status === 'good').length, rated: rows.filter((r) => r.status !== 'none').length };
+  // What's working: the checkpoints closest to the target, so a student hears
+  // what to keep as well as what to fix. Checks against a reference come
+  // before guide ranges.
+  const strengths = rows
+    .filter((r) => r.status === 'good')
+    .sort((a, b) => (a.source === 'ref' ? 0 : 1) - (b.source === 'ref' ? 0 : 1) || a.severity - b.severity)
+    .slice(0, 2)
+    .map((r) => ({ key: r.key, text: `${r.label}: ${r.studentText}, on target (${r.source === 'ref' ? refName : 'guide range'}: ${r.targetText}).` }));
+  return { rows, tips, strengths, onTarget: rows.filter((r) => r.status === 'good').length, rated: rows.filter((r) => r.status !== 'none').length };
 }
 
 // ---------- automatic shot recognition ----------

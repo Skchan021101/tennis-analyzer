@@ -145,6 +145,8 @@
         <div class="sr-head">
           <h2 class="card-title" id="sr-title">Session review</h2>
           <span class="sr-meta" id="sr-meta"></span>
+          <button type="button" class="btn btn-secondary btn-small" id="sr-save">Save session</button>
+          <button type="button" class="btn btn-secondary btn-small" id="sr-report">Player report</button>
           <button type="button" class="btn btn-ghost" id="sr-clear">New session</button>
         </div>
         <div class="sr-rows" id="sr-rows"></div>
@@ -190,6 +192,10 @@
             </div>
           </div>
           <div class="result-side">
+            <section aria-labelledby="works-title" id="works-box" hidden>
+              <h3 id="works-title" class="section-title">What's working</h3>
+              <ul class="tips works" id="works"></ul>
+            </section>
             <section aria-labelledby="tips-title">
               <h3 id="tips-title" class="section-title">Coaching points</h3>
               <ol class="tips" id="tips"></ol>
@@ -206,8 +212,20 @@
             </section>
             <div class="result-actions">
               <button type="button" class="btn btn-primary" id="save-session">Save to history</button>
+              <button type="button" class="btn btn-secondary" id="make-video">Coach video</button>
+              <button type="button" class="btn btn-secondary" id="make-report">Player report</button>
               <button type="button" class="btn btn-secondary" id="save-as-ref">Save as pro reference</button>
               <button type="button" class="btn btn-danger" id="discard-stroke">Discard this stroke</button>
+            </div>
+            <div class="video-panel" id="video-panel" hidden>
+              <div class="progress-head"><span id="video-text"></span><button type="button" class="btn btn-ghost btn-small" id="video-cancel">Cancel</button></div>
+              <canvas id="video-canvas" aria-label="Coach video being recorded"></canvas>
+              <video id="video-out" controls playsinline hidden></video>
+              <div class="row-gap" id="video-actions" hidden>
+                <button type="button" class="btn btn-primary btn-small" id="video-share" hidden>Share</button>
+                <a class="btn btn-secondary btn-small" id="video-download" download>Download</a>
+                <button type="button" class="btn btn-ghost btn-small" id="video-close">Close</button>
+              </div>
             </div>
             <label class="check" id="keep-video-row"><input type="checkbox" id="keep-video" checked> Keep the video when saving, so it can be replayed frame by frame later (about 1–2 MB per stroke; without it the skeleton still replays)</label>
             <div class="inline-form" id="save-ref-form" hidden>
@@ -250,9 +268,11 @@
               <option value="2">Slow-mo 2×</option>
               <option value="4">Slow-mo 4×</option>
               <option value="8">Slow-mo 8×</option>
+              <option value="unknown">Slow-mo, speed unknown</option>
             </select>
           </label>
         </div>
+        <label class="check"><input type="checkbox" id="ref-private"> Keep private: leave out of exports and backups (for clips you don't own, such as YouTube videos)</label>
         <div class="ref-sources">
           <label class="btn btn-primary file-btn">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 9l5-5 5 5M5 19h14"/></svg>
@@ -334,7 +354,7 @@
     <section id="view-history" class="view" aria-labelledby="history-title" hidden>
       <div class="view-head">
         <h1 id="history-title">History</h1>
-        <p class="lede">Saved analyses, newest first. Scores compare against the reference used at the time.</p>
+        <p class="lede">Saved strokes and sessions, newest first. Scores compare against the reference used at the time. Choose a student to see their progress from session to session.</p>
       </div>
       <div class="history-tools">
         <label class="field narrow"><span class="label">Student</span><select id="history-filter"><option value="">All students</option></select></label>
@@ -344,9 +364,24 @@
         </button>
       </div>
       <div class="message" id="history-message" role="status" hidden></div>
+      <section class="card progress-box" id="progress-box" aria-labelledby="progress-title" hidden>
+        <h2 class="card-title" id="progress-title">Progress</h2>
+        <p class="hint" id="progress-note"></p>
+        <div class="progress-charts" id="progress-charts"></div>
+      </section>
       <div id="history-list" class="history-list"></div>
     </section>
   </main>
+
+  <!-- Player report: a printable page over the app. -->
+  <div class="report-view" id="report-view" hidden>
+    <div class="report-toolbar">
+      <button type="button" class="btn btn-primary" id="report-print">Print or save as PDF</button>
+      <button type="button" class="btn btn-ghost" id="report-close">Close</button>
+      <span class="report-hint">Tap any text to edit it before printing.</span>
+    </div>
+    <article class="report-page" id="report-page"></article>
+  </div>
 
   <footer class="foot">
     <p>Runs entirely in this browser. Video never leaves the device. Pose model: MoveNet (Google, Apache 2.0). <span id="app-version"></span></p>

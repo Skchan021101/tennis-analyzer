@@ -37,16 +37,86 @@ export function summarizeSession(strokes, order = []) {
       return v ? { i, value: v.value } : null;
     }).filter(Boolean);
     const metric = allMatch ? 'match' : 'checkpoints';
-    if (!vals.length) return { shot, count: items.length, metric, avg: null, best: null, worst: null };
+    if (!vals.length) return { shot, count: items.length, metric, avg: null, best: null, worst: null, trend: null, streak: null };
     let best = vals[0], worst = vals[0];
     for (const v of vals) {
       if (v.value > best.value) best = v; // earliest wins a tie
       if (v.value < worst.value) worst = v;
     }
     const avg = Math.round(vals.reduce((t, v) => t + v.value, 0) / vals.length);
-    return { shot, count: items.length, metric, avg, best, worst: vals.length > 1 && worst.i !== best.i ? worst : null };
+    return { shot, count: items.length, metric, avg, best, worst: vals.length > 1 && worst.i !== best.i ? worst : null, trend: trendOf(vals), streak: streakOf(vals) };
   });
   return { total: strokes.length, groups };
+}
+
+// A good stroke: a match score of 75 or more (green on the score ring), or 75%
+// of the checkpoints on target.
+export const GOOD = 75;
+
+const mean = (xs) => Math.round(xs.reduce((t, x) => t + x.value, 0) / xs.length);
+
+// How the shot changed through the session: the first strokes against the
+// last ones (up to 10 of each, never sharing a stroke). Needs 4 strokes.
+// Returns { n, first, last, change } or null.
+export function trendOf(vals) {
+  if (vals.length < 4) return null;
+  const n = Math.min(10, Math.floor(vals.length / 2));
+  const first = mean(vals.slice(0, n)), last = mean(vals.slice(-n));
+  return { n, first, last, change: last - first };
+}
+
+// The longest run of good strokes of one shot in a row (the earliest wins a
+// tie). from and to are indices into the session's strokes. Needs 2 strokes.
+// Returns { length, from, to } or null.
+export function streakOf(vals, good = GOOD) {
+  let best = null, start = -1;
+  vals.forEach((v, k) => {
+    if (v.value >= good) {
+      if (start < 0) start = k;
+      const length = k - start + 1;
+      if (length >= 2 && (!best || length > best.length)) best = { length, from: vals[start].i, to: v.i };
+    } else start = -1;
+  });
+  return best;
+}
+
+// A whole session as one History record: the summary per shot and each
+// stroke's result, without frames (a few KB). meta: { id, createdAt,
+// student, source, view, hand, duration }.
+export function sessionRecord(strokes, summary, meta) {
+  return {
+    ...meta,
+    kind: 'session',
+    total: summary.total,
+    groups: summary.groups.map((g) => ({
+      shot: g.shot, count: g.count, metric: g.metric, avg: g.avg,
+      best: g.best?.value ?? null, worst: g.worst?.value ?? null, trend: g.trend, streak: g.streak?.length ?? null,
+    })),
+    strokes: strokes.map((s) => ({ shot: s.shot, score: s.score ?? null, onTarget: s.onTarget || 0, rated: s.rated || 0 })),
+  };
+}
+
+// One student's progress per shot across saved sessions, oldest first.
+// Each shot uses one measure throughout: match scores when any session has
+// them, otherwise checkpoints on target, so the line never mixes the two.
+// Returns [{ shot, metric, points: [{ t, value, count, id }] }] in `order`.
+export function progressByShot(records, student, order = []) {
+  const byShot = new Map();
+  for (const r of records) {
+    if (r.kind !== 'session' || (student && r.student !== student)) continue;
+    for (const g of r.groups || []) {
+      if (g.avg == null) continue;
+      if (!byShot.has(g.shot)) byShot.set(g.shot, []);
+      byShot.get(g.shot).push({ t: r.createdAt, value: g.avg, count: g.count, metric: g.metric, id: r.id });
+    }
+  }
+  const rank = (id) => { const k = order.indexOf(id); return k < 0 ? order.length : k; };
+  return [...byShot.keys()].sort((a, b) => rank(a) - rank(b)).map((shot) => {
+    const all = byShot.get(shot);
+    const metric = all.some((p) => p.metric === 'match') ? 'match' : 'checkpoints';
+    const points = all.filter((p) => p.metric === metric).sort((a, b) => a.t - b.t).map(({ t, value, count, id }) => ({ t, value, count, id }));
+    return { shot, metric, points };
+  });
 }
 
 // Which strokes keep video frames, given n strokes in the session.

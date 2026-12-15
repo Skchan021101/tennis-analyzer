@@ -25,9 +25,12 @@ with TensorFlow.js.
   review lists each shot with its stroke count, average score, and the best and weakest stroke. **Weakest vs best** plays
   the student's weakest stroke beside their own best one, with coaching points, so they can see the
   difference straight away. Scores are match scores with your references; a shot with no reference
-  is ranked by checkpoints on target. **Every stroke** lists the whole session (shot, time and
+  is ranked by checkpoints on target. Each shot also shows its **trend** (the first 10 strokes
+  against the last 10, or the first and last half of a shorter session) and its **best run** of
+  good strokes in a row (75 or more). **Every stroke** lists the whole session (shot, time and
   score): tap one to open it, correct a wrong shot type, or remove one that wasn't a real swing.
-  **New session** clears it for the next student. To keep memory
+  **Save session** keeps the whole session (stroke count, each shot's average, trend and best run)
+  in the student's history. **New session** clears it for the next student. To keep memory
   in check, the newest 8 strokes keep ready-to-play video, the newest 60 (plus each shot's best and
   weakest) keep it compressed, and older strokes keep the skeleton only, which still compares fully.
 - **Clips.** Upload a video, or record one with the phone's camera app, up to 20 minutes: a single
@@ -62,6 +65,8 @@ with TensorFlow.js.
     slower student swing still matches the pro's at each phase.
   - You get a 0–100 match score with a score for each phase.
   - Side-by-side video with skeletons, or both skeletons overlaid.
+  - **What's working:** up to two checkpoints that are on target, so there is something to keep
+    as well as something to fix.
   - Up to three coaching points, plus a checkpoint table: knee bend, elbow at contact, contact
     height, contact in front, finish height, take-back, shoulder rotation, trunk lean, stance,
     swing time, hand speed, and the tossing arm on serves. With a front or behind camera, the
@@ -69,9 +74,23 @@ with TensorFlow.js.
     out because a single camera can't measure them from there.
 - **Without a reference,** the same checkpoints are checked against rough guide ranges for each
   shot.
+- **Coach video.** **Coach video** under a result records an 18–25 second clip to send to the
+  student: a title card, the stroke at real speed, again at quarter speed with a pause at contact
+  (what's working and the main fix), and a summary card. It shows the skeleton over the video, side
+  by side with the reference or with the student's best stroke. It is MP4 where the browser can
+  record it (Safari, recent Chrome), otherwise WebM; **Share** sends it straight to WhatsApp, Mail
+  and so on where the phone allows. Keep the screen on while it records.
+- **Player report.** **Player report** (in the session review or under a result) makes a one-page
+  report: strokes, average, first-to-last trend and best run per shot, what's working most of the
+  time, the one or two fixes seen most often, each with a drill, the student's progress chart and
+  your notes. Every line can be edited before you print it or save it as a PDF. The drills in
+  `js/drills.js` are a starting set; your name is remembered for the next report.
 - **History.** Save analyses per student to track progress. Each saved stroke keeps its movement,
   and its video unless "Keep the video when saving" is turned off (about 1–2 MB per stroke), so
-  **Replay** in History reopens it frame by frame with the comparison.
+  **Replay** in History reopens it frame by frame with the comparison. Saved sessions appear
+  there too. Choose a student to see a **Progress** chart for each shot: one point per saved
+  session (its average score), oldest to newest, so you can show the student how they are
+  improving.
 - **Export and back up.** **Export library and history** (in the Pro library and on the History
   page) saves everything to one JSON file. Keep it as a backup, or use **Import a backup** to move
   it to another device or share it with another coach.
@@ -112,6 +131,24 @@ The starter references use only Tennis-MoCap (high-performance players) and MvST
 players). THETIS references can be built with `tools/training` and imported by hand. Because they
 derive from Tennis-MoCap, `js/shotmodel.js` and `library/starter.json` are CC BY-SA 3.0. See
 `NOTICE.md`.
+
+## Your own reference clips
+
+**Pro library** → **Choose one clip** takes a whole practice video: the app finds every swing, you
+pick one and nudge the contact frame, and it keeps the video frames for side-by-side playback.
+Adding pros this way means they are tracked by the same pose model as your students, so the
+numbers compare fairly. Match the camera angle you film students from (for example, from behind at
+fence height).
+
+- **Clip speed.** Set the slow-motion factor if you know it (120 fps played at 30 is 4×, 240 fps
+  is 8×). Slowed-down online videos rarely say, so choose **Slow-mo, speed unknown**: the clip is
+  tracked as if 4× (then 8× or 2× if no swing turns up), and its swing time and hand speed are never
+  rated, because they could be off by 2× either way. Angles, positions and the match score are
+  unaffected.
+- **Keep private.** Tick it for footage you don't own, such as YouTube videos. Private references
+  are marked in the library and left out of exports and backups unless you choose to include them.
+  Downloading from YouTube breaks its terms; keep such clips to your own study, and never commit
+  them to this repository.
 
 ## Reference clips from the THETIS dataset
 
@@ -165,6 +202,14 @@ often swaps left and right. Every frame is hip-centred and scaled by the torso, 
 up at preparation, contact and finish, and each joint takes the median. On clips left out of the
 average, the average scores 6–17 points higher than a single clip of the same player, and still
 scores each player's own clips higher than the other players' average.
+
+Averaging smooths the swing (the clips never line up exactly), so the average's own skeleton moves
+much slower than any real stroke: Federer's forehand average read 7.2 torso lengths a second
+against 9.4 for his typical single clip. An average therefore takes its **forward swing time** from
+the median of its clips. **Hand speed** isn't rated against these pros at all: the dataset was
+tracked by a different pose model on small, motion-blurred broadcast frames, which loses the hand
+at its fastest. Averages imported before version 12 get their swing time from the same player's
+single clips if those are in the library; otherwise import the file again.
 
 Skipped: "neutral" clips (not strokes), the serves (the clips are often not centred on the hit and
 the arms swap places, so contact can't be found), the Roland-Garros backhands (one- or two-handed
@@ -228,6 +273,8 @@ generated strokes. They need Node 22 or later.
 | File | Role |
 | --- | --- |
 | `js/pose.js` | MoveNet in TensorFlow.js. Thunder (accurate) is used for clips and Lightning (fast) for the live camera and for scanning long clips. A crop region follows the player, so a small figure in a wide shot still gets enough pixels. |
+| `js/coachvideo.js` | Coach video: draws the stroke with skeletons and coaching notes onto a canvas and records it. |
+| `js/report.js`, `js/drills.js` | Player report: pools a session's checkpoints into strengths and fixes, with a starter drill for each fix. |
 | `js/session.js` | Session review: picks each shot's best and weakest stroke, and decides which strokes keep their video frames. |
 | `js/longclip.js` | Plans the two passes for long clips: scan settings, the window measured around each swing, matching scan hits to measured strokes, and the time-left estimate. |
 | `js/capture.js` | Steps through clips frame by frame. The live camera loop keeps a 5.5-second buffer and confirms each stroke 1.6 s after its hand-speed peak, so a hit that follows the preparation replaces it. |

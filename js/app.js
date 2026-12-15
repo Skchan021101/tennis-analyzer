@@ -5,11 +5,13 @@ import { openVideo, processClip, extractFrames, MAX_CLIP_SECONDS, MAX_CLIP_TEXT,
 import * as store from './store.js';
 import { StrokeViewer } from './viewer.js';
 import { makeDemoSamples, DEMO_SIZE } from './demo.js';
-import { isKeypointCsv, refsFromKeypointFiles } from './prokeypoints.js';
-import { summarizeSession, planFrames, SESSION_LIMITS } from './session.js';
+import { isKeypointCsv, refsFromKeypointFiles, clipTiming, TIMING_KEYS } from './prokeypoints.js';
+import { summarizeSession, planFrames, SESSION_LIMITS, sessionRecord, progressByShot, GOOD } from './session.js';
+import { videoSupported, recordCoachVideo, extFor } from './coachvideo.js';
+import { aggregateFindings } from './report.js';
 import { LONG_CLIP, MAX_CLIP, SCAN, MEASURE_FPS, strokeSpan, planWindows, confirmStrokes, secondsLeft, fmtLeft } from './longclip.js';
 
-const APP_VERSION = 'Version 11 · session tracker for long clips';
+const APP_VERSION = 'Version 12 · session progress, coach video and player report';
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const viewName = (id) => VIEWS.find((v) => v.id === id)?.name || id;
@@ -243,9 +245,33 @@ function refreshSetup() {
 const refAnalyses = new Map();
 function refAnalysis(ref) {
   if (!refAnalyses.has(ref.id)) {
-    refAnalyses.set(ref.id, A.analyzeStroke({ frames: ref.frames, fps: ref.fps, contact: ref.contact }, { shot: ref.shot, hand: ref.hand, view: ref.view }));
+    const an = A.analyzeStroke({ frames: ref.frames, fps: ref.fps, contact: ref.contact }, { shot: ref.shot, hand: ref.hand, view: ref.view });
+    if (ref.clipCount > 1) {
+      // An average of many clips: its skeleton swings slower than any real
+      // stroke, so speed and timing come from the clips themselves.
+      const timing = ref.timing || averageTiming(ref);
+      for (const k of TIMING_KEYS) an.metrics[k] = timing?.[k] ?? null;
+    }
+    // The broadcast pro clips were tracked by another pose model on small,
+    // motion-blurred frames, which loses the hand at its fastest, so their
+    // hand speed reads low: don't rate the student's hand speed against it.
+    if (ref.id?.startsWith('ref_pro_')) an.metrics.wristSpeed = null;
+    // A slow-motion clip of unknown speed: timing could be off by 2× either way.
+    if (ref.timingUnknown) for (const k of TIMING_KEYS) an.metrics[k] = null;
+    refAnalyses.set(ref.id, an);
   }
   return refAnalyses.get(ref.id);
+}
+
+// Averages saved before they kept their timing: measure the same player's
+// single clips if they are in the library, otherwise leave speed and timing
+// unrated rather than compare against a misleading value.
+function averageTiming(ref) {
+  // Older clips have no player field: their label starts with the name.
+  const who = (r) => r.player || (r.id?.startsWith('ref_pro_') ? r.label.split(' · ')[0] : null);
+  const clips = state.refs.filter((r) => r.shot === ref.shot && !(r.clipCount > 1) && who(r) && who(r) === who(ref));
+  if (clips.length < 3) return null;
+  return clipTiming(clips.map((r) => A.analyzeStroke({ frames: r.frames, fps: r.fps, contact: r.contact }, { shot: r.shot, hand: r.hand, view: r.view }).metrics));
 }
 
 function refSide(ref) {
@@ -332,6 +358,7 @@ $('shot-pick').addEventListener('click', (e) => {
 
 async function renderCurrent() {
   const c = state.current;
+  if (videoFor && videoFor !== c) { closeVideo(); videoFor = null; }
   if (!c) { $('result').hidden = true; return; }
   const isDemo = c.source === 'demo';
   const shotId = isDemo ? 'forehand' : c.shot;
@@ -417,7 +444,9 @@ async function renderCurrent() {
     }).join('');
   } else pb.hidden = true;
 
-  // Tips
+  // What's working, then what to fix
+  $('works').innerHTML = evalRes.strengths.map((t) => `<li><span>${esc(t.text)}</span></li>`).join('');
+  $('works-box').hidden = !evalRes.strengths.length;
   $('tips').innerHTML = evalRes.tips.length
     ? evalRes.tips.map((t) => `<li><span>${esc(t.text)}</span></li>`).join('')
     : `<li class="good"><span>${evalRes.rated ? 'All checkpoints are within range of ' + esc(refData ? refData.label : 'the guide ranges') + '. Use the overlay to fine-tune the swing shape.' : 'No checkpoints could be measured. Make sure the whole body is visible.'}</span></li>`;
@@ -818,6 +847,9 @@ function renderSessionReview() {
   const box = $('session-review');
   const list = state.liveStrokes;
   if (list.length < 2) { box.hidden = true; return; }
+  const save = $('sr-save');
+  if (save.dataset.n !== String(list.length) || save.dataset.clip !== String(!!state.clip)) { save.disabled = false; save.textContent = 'Save session'; }
+  save.dataset.n = String(list.length); save.dataset.clip = String(!!state.clip);
   const sum = sessionSummary();
   if (state.clip) {
     const d = state.clip.duration;
@@ -834,7 +866,7 @@ function renderSessionReview() {
     const best = g.best ? `<button type="button" class="chip sr-best" data-sr="pick" data-i="${g.best.i}">Best #${g.best.i + 1} · ${unit(g, g.best.value)}</button>` : '';
     const worst = g.worst ? `<button type="button" class="chip sr-worst" data-sr="pick" data-i="${g.worst.i}">Weakest #${g.worst.i + 1} · ${unit(g, g.worst.value)}</button>` : '';
     const vs = g.best && g.worst ? `<button type="button" class="btn btn-secondary sr-vs" data-sr="vs" data-best="${g.best.i}" data-worst="${g.worst.i}">Weakest vs best</button>` : '';
-    return `<div class="sr-row"><div class="sr-shot"><b>${esc(name)}</b><span>${g.count} ${g.count === 1 ? 'stroke' : 'strokes'}${avg}</span></div><div class="sr-actions">${best}${worst}${vs}</div></div>`;
+    return `<div class="sr-row"><div class="sr-shot"><b>${esc(name)}</b><span>${g.count} ${g.count === 1 ? 'stroke' : 'strokes'}${avg}</span>${trendLine(g)}</div><div class="sr-actions">${best}${worst}${vs}</div></div>`;
   }).join('');
   const notes = [];
   if (sum.groups.some((g) => g.metric === 'checkpoints')) notes.push('Shots without a pro reference are ranked by checkpoints on target.');
@@ -844,6 +876,41 @@ function renderSessionReview() {
   renderStrokeList();
   box.hidden = false;
 }
+
+// How the shot changed through the session, and its best run of good strokes.
+function trendLine(g) {
+  const parts = [];
+  if (g.trend) {
+    const { n, first, last, change } = g.trend;
+    const u = g.metric === 'match' ? '' : '%';
+    const word = change >= 3 ? 'better' : change <= -3 ? 'worse' : 'about the same';
+    parts.push(`<span class="sr-trend ${change >= 3 ? 'up' : change <= -3 ? 'down' : ''}">First ${n} → last ${n}: ${first}${u} → ${last}${u} (${change > 0 ? '+' : ''}${change}, ${word})</span>`);
+  }
+  if (g.streak) parts.push(`<span>Best run: ${g.streak.length} good strokes in a row (#${g.streak.from + 1}–#${g.streak.to + 1})</span>`);
+  return parts.join('');
+}
+
+// Keep the whole session in History: each shot's summary and every stroke's
+// result (no video), so a student's progress can be followed week by week.
+$('sr-save').addEventListener('click', async (e) => {
+  const btn = e.currentTarget;
+  const list = state.liveStrokes;
+  if (list.length < 2) return;
+  const strokes = list.map((x) => ({ shot: x.shot || x.current?.shot, score: x.score ?? null, onTarget: x.onTarget || 0, rated: x.rated || 0 }));
+  const duration = state.clip ? state.clip.duration : (list[list.length - 1].createdAt - list[0].createdAt) / 1000;
+  const rec = sessionRecord(strokes, sessionSummary(), {
+    id: store.newId('ses'), createdAt: Date.now(), student: state.student || 'Student',
+    source: state.clip ? 'clip' : 'live', view: state.view, hand: state.hand, duration: Math.round(duration),
+  });
+  try {
+    await store.put('sessions', rec);
+    state.sessions.push(rec);
+    refreshSetup();
+    btn.textContent = 'Saved';
+    btn.disabled = true;
+    showMessage($('analyze-message'), `Saved this session (${rec.total} strokes) to ${rec.student}'s history. History shows how they progress from session to session.`, 'ok');
+  } catch (err) { showMessage($('analyze-message'), `Couldn't save: ${err.message}`, 'error'); }
+});
 
 // Every stroke of the session, to check the shot type, remove a wrong one or
 // open it.
@@ -1167,7 +1234,7 @@ $('save-session').addEventListener('click', async () => {
     refId: ref?.id || null, refLabel: ref?.label || null,
     score: c.comparison?.score ?? null, phases: c.comparison?.phases || null,
     onTarget: c.evaluation.onTarget, rated: c.evaluation.rated,
-    metrics: c.analysis.metrics, tips: c.evaluation.tips.map((t) => t.text),
+    metrics: c.analysis.metrics, tips: c.evaluation.tips.map((t) => t.text), strengths: c.evaluation.strengths.map((t) => t.text),
     thumb: await contactThumb(c),
     // The stroke itself, so it can be reopened frame by frame: the whole
     // capture window (so the shot can still be changed), and its video.
@@ -1235,11 +1302,35 @@ $('save-ref-confirm').addEventListener('click', async () => {
   showMessage($('analyze-message'), 'Saved to the pro library. Pick it under "Compare with" to use it.', 'ok');
 });
 
-async function saveReference({ shot, label, hand, view, stroke, contact, width, height, images }) {
+// Strokes in a reference clip, retrying with the looser setting. A clip of
+// unknown slow-motion speed was tracked as 4×; if no swing turns up, read the
+// same frames as 8× or 2× (only the frame rate they stand for changes).
+function findRefStrokes(seq, opts, timingUnknown) {
+  for (const k of timingUnknown ? [1, 2, 0.5] : [1]) {
+    const s = k === 1 ? seq : { ...seq, fps: seq.fps * k };
+    let strokes = A.detectStrokes(s, opts);
+    if (!strokes.length) strokes = A.detectStrokes(s, { ...opts, sensitivity: 2.5, relative: 0.3 });
+    if (strokes.length) return { seq: s, strokes };
+  }
+  return { seq, strokes: [] };
+}
+
+// The clip speed setting. A slow-motion clip of unknown speed (most slowed
+// down YouTube videos) is tracked as if it were 4× (120 fps played at 30),
+// so the swing is sampled finely enough, and its swing time and hand speed
+// are never rated because they could be off by 2× either way.
+function refClipSpeed() {
+  const v = $('ref-slowmo').value;
+  return v === 'unknown' ? { timeScale: 4, timingUnknown: true } : { timeScale: +v || 1, timingUnknown: false };
+}
+
+async function saveReference({ shot, label, hand, view, stroke, contact, width, height, images, timingUnknown = false, isPrivate = false }) {
   const rec = {
     id: store.newId('ref'), createdAt: Date.now(), shot, label, hand, view,
     fps: stroke.fps, width, height, contact, frames: roundFrames(stroke.frames),
     images: images?.length ? await bitmapsToBlobs(images) : [],
+    ...(timingUnknown ? { timingUnknown: true } : {}),
+    ...(isPrivate ? { private: true } : {}),
   };
   await store.put('refs', rec);
   store.requestPersistence();
@@ -1263,7 +1354,7 @@ $('ref-input').addEventListener('change', async (e) => {
   refAbort = new AbortController();
   const shot = $('ref-shot').value;
   const hand = document.querySelector('input[name="ref-hand"]:checked').value;
-  const timeScale = +$('ref-slowmo').value || 1;
+  const { timeScale, timingUnknown } = refClipSpeed();
   try {
     setProgress('ref-', 'Loading the pose model…', 0);
     const est = await getEstimator('thunder', (t) => setProgress('ref-', t, 0));
@@ -1274,8 +1365,9 @@ $('ref-input').addEventListener('change', async (e) => {
       onProgress: (i, n) => setProgress('ref-', `Tracking the player: frame ${i} of ${n}`, i / n),
     });
     const refView = $('ref-view').value;
-    let strokes = A.detectStrokes(res.seq, { hand, shot, view: refView });
-    if (!strokes.length) strokes = A.detectStrokes(res.seq, { hand, shot, view: refView, sensitivity: 2.5, relative: 0.3 });
+    const found = findRefStrokes(res.seq, { hand, shot, view: refView }, timingUnknown);
+    res.seq = found.seq;
+    const strokes = found.strokes;
     hideProgress('ref-');
     if (!strokes.length) { showMessage($('ref-message'), 'No swing was found. Check the whole body is visible and "Plays" is set correctly.', 'error'); return; }
     const items = strokes.map((contact) => {
@@ -1284,8 +1376,8 @@ $('ref-input').addEventListener('change', async (e) => {
       return { contact, full, shot: shot === 'auto' ? detected.shot : shot };
     });
     if (refDraft.clip?.video) URL.revokeObjectURL(refDraft.clip.video.src);
-    refDraft.clip = { video, ...res, strokes, items, shot, hand };
-    $('ref-stroke-chips').innerHTML = items.map((it, i) => `<button type="button" class="chip" data-i="${i}" aria-pressed="${i === 0}">${i + 1} · ${esc(SHOT_BY_ID[it.shot].short)} · ${fmtTime(it.contact / res.seq.fps + res.seq.t0)}</button>`).join('');
+    refDraft.clip = { video, ...res, strokes, items, shot, hand, timingUnknown };
+    $('ref-stroke-chips').innerHTML = items.map((it, i) => `<button type="button" class="chip" data-i="${i}" aria-pressed="${i === 0}">${i + 1} · ${esc(SHOT_BY_ID[it.shot].short)} · ${fmtTime(res.videoTime(it.contact))}</button>`).join('');
     $('ref-pick').hidden = false;
     await pickRefStroke(0);
   } catch (err) {
@@ -1333,6 +1425,7 @@ $('ref-save').addEventListener('click', async () => {
       shot: d.shot, label: $('ref-player').value.trim() || `${SHOT_BY_ID[d.shot].name} reference`,
       hand: d.analysis.hand, view: $('ref-view').value, stroke: d.stroke, contact: d.analysis.events.contact,
       width: d.width, height: d.height, images: d.images,
+      timingUnknown: clip.timingUnknown, isPrivate: $('ref-private').checked,
     });
     $('ref-pick').hidden = true;
     URL.revokeObjectURL(clip.video.src);
@@ -1378,7 +1471,8 @@ async function bulkImport(files) {
     shot: $('ref-shot').value,
     hand: document.querySelector('input[name="ref-hand"]:checked').value,
     view: $('ref-view').value,
-    timeScale: +$('ref-slowmo').value || 1,
+    ...refClipSpeed(),
+    isPrivate: $('ref-private').checked,
     keepFrames: $('bulk-frames').checked,
     prefix: $('ref-player').value.trim(),
   };
@@ -1499,8 +1593,9 @@ async function importClip(file, filePath, opts, est, signal, onProgress) {
     if (video.duration > MAX_CLIP_SECONDS) return { status: 'skip', text: `Longer than ${MAX_CLIP_TEXT}` };
     const res = await processClip(video, est, { fps: 30, timeScale: opts.timeScale, signal, onProgress });
     const hint = named || 'auto';
-    let contacts = A.detectStrokes(res.seq, { hand: opts.hand, shot: hint, view: opts.view });
-    if (!contacts.length) contacts = A.detectStrokes(res.seq, { hand: opts.hand, shot: hint, view: opts.view, sensitivity: 2.5, relative: 0.3 });
+    const found = findRefStrokes(res.seq, { hand: opts.hand, shot: hint, view: opts.view }, opts.timingUnknown);
+    res.seq = found.seq;
+    const contacts = found.strokes;
     if (!contacts.length) return { status: 'fail', text: 'No swing found' };
     // One reference per clip: the strongest stroke.
     const contact = A.strongestStroke(res.seq, contacts, opts.hand);
@@ -1516,6 +1611,7 @@ async function importClip(file, filePath, opts, est, signal, onProgress) {
         shot, label: `${opts.prefix ? `${opts.prefix} · ` : ''}${base}`.slice(0, 80),
         hand: analysis.hand, view: opts.view, stroke, contact: analysis.events.contact,
         width: res.width, height: res.height, images,
+        timingUnknown: opts.timingUnknown, isPrivate: opts.isPrivate,
       });
     } finally { images?.forEach((b) => b.close?.()); }
     return { status: 'ok', text: `${SHOT_BY_ID[shot].name}${named ? '' : ' (detected)'}` };
@@ -1596,7 +1692,7 @@ async function renderLibrary() {
           <div class="ref-card-body">
             <div class="ref-card-title">${esc(r.label)}</div>
             <div class="ref-card-meta">${r.hand === 'L' ? 'Left' : 'Right'}-handed · ${viewName(r.view)} · ${fmtDate(r.createdAt)}</div>
-            ${r.images?.length ? '' : `<span class="ref-card-badge" title="${r.private || !r.width ? 'Made from keypoint data: there is no video for this reference.' : 'Saved without video frames.'}">Skeleton only</span>`}
+            ${!r.images?.length || r.private || r.timingUnknown ? `<div class="ref-card-badges">${r.images?.length ? '' : `<span class="ref-card-badge" title="${r.id.startsWith('ref_pro_') || !r.width ? 'Made from keypoint data: there is no video for this reference.' : 'Saved without video frames.'}">Skeleton only</span>`}${r.private ? '<span class="ref-card-badge" title="Left out of exports and backups unless you choose to include it.">Private</span>' : ''}${r.timingUnknown ? '<span class="ref-card-badge" title="Slow-motion clip of unknown speed: swing time and hand speed are not compared.">Timing not rated</span>' : ''}</div>` : ''}
             <div class="ref-card-actions">
               <button type="button" class="btn btn-secondary btn-small" data-act="play">${r.images?.length ? 'Play' : 'Play skeleton'}</button>
               <button type="button" class="btn btn-ghost btn-small" data-act="use">Use for ${esc(s.name.toLowerCase())}</button>
@@ -1700,7 +1796,7 @@ $('starter-btn').addEventListener('click', async (e) => {
 async function exportData(msgEl) {
   try {
     const nPrivate = state.refs.filter((r) => r.private).length;
-    const withPrivate = nPrivate > 0 && window.confirm(`Also export your ${nPrivate} private pro ${nPrivate === 1 ? 'reference' : 'references'}?\n\nOnly do this to move them to your own device. Their source data has no licence, so don't share the file. Choose Cancel to leave them out.`);
+    const withPrivate = nPrivate > 0 && window.confirm(`Also export your ${nPrivate} private ${nPrivate === 1 ? 'reference' : 'references'}?\n\nOnly do this to move them to your own device. You don't own their source footage, so don't share the file. Choose Cancel to leave them out.`);
     const data = await store.exportAll({ includePrivate: withPrivate });
     const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
     const a = document.createElement('a');
@@ -1708,7 +1804,7 @@ async function exportData(msgEl) {
     a.download = `stroke-match-${new Date().toISOString().slice(0, 10)}.json`;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-    showMessage(msgEl, `Exported ${data.refs.length} references and ${data.sessions.length} saved analyses${nPrivate && !withPrivate ? ` (${nPrivate} private pro ${nPrivate === 1 ? 'reference' : 'references'} left out)` : ''}. Look for the file in your Downloads.`, 'ok');
+    showMessage(msgEl, `Exported ${data.refs.length} references and ${data.sessions.length} saved analyses${nPrivate && !withPrivate ? ` (${nPrivate} private ${nPrivate === 1 ? 'reference' : 'references'} left out)` : ''}. Look for the file in your Downloads.`, 'ok');
   } catch (e) { showMessage(msgEl, `Export failed: ${e.message}`, 'error'); }
 }
 $('export-btn').addEventListener('click', () => exportData($('library-message')));
@@ -1727,6 +1823,98 @@ $('import-input').addEventListener('change', async (e) => {
 
 // ---------- history ----------
 const thumbUrls = [];
+// A saved session: its size and each shot's average and trend.
+function sessionRow(s) {
+  const shots = (s.groups || []).map((g) => {
+    const name = SHOT_BY_ID[g.shot]?.short || g.shot;
+    const avg = g.avg == null ? '' : ` · ${g.metric === 'match' ? `avg ${g.avg}` : `${g.avg}% on target`}`;
+    const tr = g.trend ? ` (${g.trend.change > 0 ? '+' : ''}${g.trend.change} first to last)` : '';
+    return `${esc(name)} ${g.count}${avg}${tr}`;
+  }).join(' · ');
+  const len = s.duration ? ` · ${s.duration < 90 ? `${s.duration} s` : `${Math.round(s.duration / 60)} min`}` : '';
+  return `<div class="history-row session-row" data-id="${s.id}">
+    <div class="session-badge">${s.total}<small>strokes</small></div>
+    <div class="history-main">
+      <div class="history-title">Session · ${esc(s.student)}</div>
+      <div class="history-meta">${fmtDate(s.createdAt)} · ${s.source === 'live' ? 'live camera' : 'clip'}${len}</div>
+      <div class="history-meta">${shots}</div>
+    </div>
+    <div class="history-actions"><button type="button" class="btn btn-danger btn-small" data-act="delete">Delete</button></div>
+  </div>`;
+}
+
+// One student's progress: a small chart per shot of each saved session's
+// average, oldest to newest.
+function renderProgress(student) {
+  const box = $('progress-box');
+  const any = state.sessions.some((r) => r.kind === 'session');
+  if (!any) { box.hidden = true; return; }
+  box.hidden = false;
+  const charts = $('progress-charts');
+  if (!student) {
+    $('progress-title').textContent = 'Progress';
+    $('progress-note').textContent = 'Choose a student above to see their progress from session to session.';
+    charts.innerHTML = '';
+    return;
+  }
+  const prog = progressByShot(state.sessions, student, SHOTS.map((x) => x.id));
+  $('progress-title').textContent = `Progress · ${student}`;
+  const n = new Set(prog.flatMap((p) => p.points.map((q) => q.id))).size;
+  $('progress-note').textContent = !prog.length
+    ? `No saved sessions for ${student} yet. Use "Save session" in the session review after a drill or a clip.`
+    : `Each point is one saved session: the average of that shot's strokes.${n < 2 ? ' Save another session to see a trend.' : ''} Hover or tap a point for details.`;
+  charts.innerHTML = prog.map(progressChart).join('');
+}
+
+const fmtDay = (t) => new Date(t).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+
+function progressChart({ shot, metric, points }) {
+  const W = 300, H = 140, L = 28, R = 34, T = 10, B = 22;
+  const t0 = points[0].t, t1 = points[points.length - 1].t;
+  const x = (t) => (t1 > t0 ? L + ((t - t0) / (t1 - t0)) * (W - L - R) : (L + W - R) / 2);
+  // The scale runs to 100; it starts at 50, or lower when a session was
+  // below that, so a change of a few points can still be seen.
+  const lo = Math.max(0, Math.min(50, Math.floor((Math.min(...points.map((p) => p.value)) - 5) / 10) * 10));
+  const y = (v) => T + (1 - (Math.max(lo, Math.min(100, v)) - lo) / (100 - lo)) * (H - T - B);
+  const unit = metric === 'match' ? 'match score' : '% of checkpoints on target';
+  const grid = [lo, Math.round((lo + 100) / 2), 100].map((v) => `<line class="grid" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text class="axis" x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`).join('');
+  const line = points.length > 1 ? `<polyline class="line" points="${points.map((p) => `${x(p.t).toFixed(1)},${y(p.value).toFixed(1)}`).join(' ')}"/>` : '';
+  const dots = points.map((p, k) => `<circle class="hit" r="12" cx="${x(p.t)}" cy="${y(p.value)}" tabindex="0" role="img" aria-label="${esc(`${fmtDay(p.t)}: ${p.value}${metric === 'match' ? '' : '%'}, ${p.count} strokes`)}" data-k="${k}" data-tip="${esc(`${fmtDate(p.t)} · ${metric === 'match' ? `match ${p.value}` : `${p.value}% on target`} · ${p.count} ${p.count === 1 ? 'stroke' : 'strokes'}`)}"/><circle class="dot" r="4" cx="${x(p.t)}" cy="${y(p.value)}"/>`).join('');
+  const last = points[points.length - 1];
+  const lastLabel = `<text class="last" x="${x(last.t) + 8}" y="${y(last.value) + 4}">${last.value}${metric === 'match' ? '' : '%'}</text>`;
+  const xLabels = `<text class="axis" x="${L}" y="${H - 6}">${fmtDay(t0)}</text>${t1 > t0 ? `<text class="axis" x="${W - R}" y="${H - 6}" text-anchor="end">${fmtDay(t1)}</text>` : ''}`;
+  return `<figure class="pchart"><h3>${esc(SHOT_BY_ID[shot]?.name || shot)} <span>· ${unit}</span></h3>
+    <svg viewBox="0 0 ${W} ${H}" role="group" aria-label="${esc(`${SHOT_BY_ID[shot]?.name || shot}, ${unit}, ${points.length} sessions`)}">${grid}${line}${dots}${lastLabel}${xLabels}</svg>
+    <div class="pchart-tip" hidden></div></figure>`;
+}
+
+function showChartTip(hit) {
+  const fig = hit.closest('.pchart');
+  const tip = fig.querySelector('.pchart-tip');
+  const svg = fig.querySelector('svg');
+  const box = svg.getBoundingClientRect(), fbox = fig.getBoundingClientRect();
+  const k = box.width / svg.viewBox.baseVal.width;
+  tip.textContent = hit.dataset.tip;
+  const cx = hit.cx.baseVal.value;
+  tip.style.left = `${box.left - fbox.left + cx * k}px`;
+  // Keep the tip inside the chart near its left and right edges.
+  const f = cx / svg.viewBox.baseVal.width;
+  tip.style.transform = `translate(${f > 0.66 ? 'calc(-100% + 16px)' : f < 0.34 ? '-16px' : '-50%'}, calc(-100% - 10px))`;
+  tip.style.top = `${box.top - fbox.top + hit.cy.baseVal.value * k}px`;
+  tip.hidden = false;
+  fig.querySelectorAll('.dot.on').forEach((d) => d.classList.remove('on'));
+  hit.nextElementSibling?.classList.add('on');
+}
+function hideChartTip(fig) {
+  if (!fig) return;
+  fig.querySelector('.pchart-tip').hidden = true;
+  fig.querySelectorAll('.dot.on').forEach((d) => d.classList.remove('on'));
+}
+$('progress-charts').addEventListener('pointerover', (e) => { const h = e.target.closest('.hit'); if (h) showChartTip(h); });
+$('progress-charts').addEventListener('pointerout', (e) => { const h = e.target.closest('.hit'); if (h) hideChartTip(h.closest('.pchart')); });
+$('progress-charts').addEventListener('focusin', (e) => { const h = e.target.closest('.hit'); if (h) showChartTip(h); });
+$('progress-charts').addEventListener('focusout', (e) => hideChartTip(e.target.closest('.pchart')));
+
 function renderHistory() {
   thumbUrls.splice(0).forEach((u) => URL.revokeObjectURL(u));
   const filter = $('history-filter');
@@ -1735,11 +1923,13 @@ function renderHistory() {
   filter.innerHTML = '<option value="">All students</option>' + names.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
   filter.value = names.includes(cur) ? cur : '';
   const rows = state.sessions.filter((s) => !filter.value || s.student === filter.value).sort((a, b) => b.createdAt - a.createdAt);
+  renderProgress(filter.value || (names.length === 1 ? names[0] : ''));
   if (!rows.length) {
-    $('history-list').innerHTML = '<p class="empty">Nothing saved yet. After analyzing a stroke, use "Save to history".</p>';
+    $('history-list').innerHTML = '<p class="empty">Nothing saved yet. After analyzing a stroke, use "Save to history"; after a drill or a clip, use "Save session" in the session review.</p>';
     return;
   }
   $('history-list').innerHTML = rows.map((s) => {
+    if (s.kind === 'session') return sessionRow(s);
     let src = '';
     if (s.thumb) { src = URL.createObjectURL(s.thumb); thumbUrls.push(src); }
     const score = s.score != null ? `${s.score}<small>match</small>` : `${s.onTarget}/${s.rated}<small>on target</small>`;
@@ -1778,6 +1968,164 @@ $('history-list').addEventListener('click', async (e) => {
   state.sessions = state.sessions.filter((s) => s.id !== id);
   renderHistory();
 });
+
+// ---------- coach video ----------
+let videoAbort = null, videoUrl = null, videoFile = null, videoFor = null;
+const fileSafe = (s) => String(s).normalize('NFKD').replace(/[^\w-]+/g, '-').replace(/^-+|-+$/g, '').toLowerCase() || 'student';
+const brandText = () => (prefs.coach ? `${prefs.coach} · Stroke Match` : 'Stroke Match');
+
+function closeVideo() {
+  videoAbort?.abort();
+  $('video-panel').hidden = true;
+  $('video-out').removeAttribute('src');
+  if (videoUrl) URL.revokeObjectURL(videoUrl);
+  videoUrl = null; videoFile = null;
+}
+
+$('make-video').addEventListener('click', async () => {
+  const c = state.current;
+  if (!c || !viewer.student || videoAbort) return;
+  if (!videoSupported()) {
+    showMessage($('analyze-message'), "This browser can't record video. Use Safari on iPhone or iPad, or Chrome.", 'error');
+    return;
+  }
+  closeVideo();
+  videoFor = c;
+  const ev = c.evaluation, cmp = c.comparison;
+  const shotName = SHOT_BY_ID[c.source === 'demo' ? 'forehand' : c.shot]?.name || 'Stroke';
+  const student = viewer.student.label || 'Student';
+  const day = new Date(c.createdAt || Date.now()).toLocaleDateString(undefined, { dateStyle: 'medium' });
+  const data = {
+    student: viewer.student, ref: viewer.ref, phases: viewer.phases,
+    title: `${student} · ${shotName}`,
+    subtitle: viewer.ref ? `Compared with ${viewer.ref.label} · ${day}` : `Checked against guide ranges · ${day}`,
+    scoreText: cmp ? `Match ${cmp.score}` : ev.rated ? `${ev.onTarget}/${ev.rated} on target` : '',
+    scoreColor: cmp ? (cmp.score >= 75 ? '#2e8b57' : cmp.score >= 55 ? '#b7791f' : '#c0504d') : '#2f6f9f',
+    works: ev.strengths.map((t) => t.text), tips: ev.tips.map((t) => t.text), brand: brandText(),
+  };
+  const panel = $('video-panel'), canvas = $('video-canvas');
+  panel.hidden = false; canvas.hidden = false; $('video-out').hidden = true; $('video-actions').hidden = true; $('video-cancel').hidden = false;
+  panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  $('make-video').disabled = true;
+  videoAbort = new AbortController();
+  try {
+    const blob = await recordCoachVideo(canvas, data, {
+      signal: videoAbort.signal,
+      onProgress: (p, total) => { $('video-text').textContent = `Recording the coach video: ${Math.round(p * total)} of ${Math.round(total)} s. Keep this screen open.`; },
+    });
+    const name = `${fileSafe(student)}-${fileSafe(shotName)}-${new Date().toISOString().slice(0, 10)}.${extFor(blob.type)}`;
+    videoFile = new File([blob], name, { type: blob.type });
+    videoUrl = URL.createObjectURL(blob);
+    const out = $('video-out');
+    out.src = videoUrl; out.hidden = false; canvas.hidden = true;
+    $('video-download').href = videoUrl; $('video-download').download = name;
+    $('video-share').hidden = !(navigator.canShare && navigator.canShare({ files: [videoFile] }));
+    $('video-actions').hidden = false; $('video-cancel').hidden = true;
+    $('video-text').textContent = `Coach video ready (${(blob.size / 1e6).toFixed(1)} MB, ${extFor(blob.type).toUpperCase()}).${$('video-share').hidden ? ' Download it to send it.' : ''}`;
+  } catch (e) {
+    if (e.name === 'AbortError') panel.hidden = true;
+    else $('video-text').textContent = `Couldn't make the video: ${e.message || e}`;
+    $('video-cancel').hidden = true; $('video-actions').hidden = false; $('video-download').hidden = !videoUrl;
+  } finally {
+    videoAbort = null;
+    $('make-video').disabled = false;
+    $('video-download').hidden = !videoUrl;
+  }
+});
+$('video-cancel').addEventListener('click', () => videoAbort?.abort());
+$('video-close').addEventListener('click', closeVideo);
+$('video-share').addEventListener('click', async () => {
+  if (!videoFile) return;
+  try { await navigator.share({ files: [videoFile], title: videoFile.name }); } catch (e) { if (e.name !== 'AbortError') $('video-text').textContent = `Couldn't share: ${e.message}`; }
+});
+
+// ---------- player report ----------
+// The strokes the report covers: the whole session when the stroke on screen
+// belongs to it (or nothing is open), otherwise just the stroke on screen.
+function reportStrokes() {
+  const c = state.current;
+  const session = state.liveStrokes.filter((e) => e.current).map((e) => e.current);
+  if (session.length && (!c || sessionEntry(c) || c.vs)) return { list: session, session: true };
+  return { list: c && c.source !== 'demo' ? [c] : [], session: false };
+}
+
+function buildReport() {
+  const { list, session } = reportStrokes();
+  if (!list.length) return null;
+  const order = SHOTS.map((s) => s.id);
+  const items = list.map((c) => {
+    const ref = refForShot(c.analysis, c.shot);
+    const res = A.evaluate(c.analysis.metrics, ref ? refAnalysis(ref).metrics : null, c.shot, 'the reference', state.view);
+    const cmp = ref ? A.compareStrokes(c.analysis, refAnalysis(ref)) : null;
+    return { shot: c.shot, rows: res.rows, score: cmp?.score ?? null, onTarget: res.onTarget, rated: res.rated };
+  });
+  const student = (session ? state.student : list[0].student || state.student) || 'Student';
+  const summary = summarizeSession(items, order);
+  const findings = aggregateFindings(items, order);
+  const prog = progressByShot(state.sessions, student, order).filter((p) => summary.groups.some((g) => g.shot === p.shot)).slice(0, 2);
+  const nSessions = new Set(progressByShot(state.sessions, student, order).flatMap((p) => p.points.map((q) => q.id))).size;
+  let when = list[0].createdAt || Date.now();
+  const source = session ? (state.clip ? `clip, ${state.clip.duration < 90 ? `${Math.round(state.clip.duration)} s` : `${Math.round(state.clip.duration / 60)} min`}` : 'live camera') : list[0].source === 'history' ? 'saved stroke' : 'one stroke';
+  if (list[0].source === 'history') when = list[0].createdAt;
+  return { student, when, source, n: list.length, summary, findings, prog, nSessions };
+}
+
+function reportHtml(r) {
+  const shotName = (id) => SHOT_BY_ID[id]?.name || id;
+  const rows = r.summary.groups.map((g) => {
+    const avg = g.avg == null ? '–' : g.metric === 'match' ? `${g.avg}` : `${g.avg}% on target`;
+    const tr = g.trend ? `${g.trend.first} → ${g.trend.last} (${g.trend.change > 0 ? '+' : ''}${g.trend.change})` : '–';
+    const run = g.streak ? `${g.streak.length} in a row` : '–';
+    return `<tr><th scope="row">${esc(shotName(g.shot))}</th><td>${g.count}</td><td>${avg}</td><td>${tr}</td><td>${run}</td></tr>`;
+  }).join('');
+  const many = r.n > 1;
+  const works = r.findings.works.map((w) => `<li>${esc(`${w.label}${r.summary.groups.length > 1 ? ` (${shotName(w.shot).toLowerCase()})` : ''}: ${w.studentText}, on target${many ? ` in ${w.count} of ${w.rated}` : ''}.`)}</li>`).join('')
+    || '<li>Add a note on what is going well.</li>';
+  const fixes = r.findings.fixes.map((f, i) => `
+    <div class="rp-fix">
+      <p class="rp-fix-text"><b>${i + 1}.</b> <span contenteditable="true">${esc(f.text)}${many ? ` Seen in ${f.count} of ${f.rated} ${esc(shotName(f.shot).toLowerCase())}s.` : ''}</span></p>
+      ${f.drill ? `<div class="rp-drill"><div class="rp-drill-name">Drill: <span contenteditable="true">${esc(f.drill.name)}</span> · <span contenteditable="true">${esc(f.drill.dose)}</span></div><p contenteditable="true">${esc(f.drill.how)}</p></div>` : ''}
+    </div>`).join('') || '<p contenteditable="true">No checkpoint stood out as needing work. Add the focus for next lesson here.</p>';
+  const charts = r.prog.length
+    ? `<div class="progress-charts">${r.prog.map(progressChart).join('')}</div><p class="rp-small">${r.nSessions < 2 ? 'One saved session so far: save more sessions to see a trend.' : `Each point is one saved session (${r.nSessions} so far).`}</p>`
+    : '<p class="rp-small">No saved sessions yet. Use "Save session" in the session review to track progress from lesson to lesson.</p>';
+  return `
+    <header class="rp-head">
+      <div>
+        <div class="rp-eyebrow">Player report</div>
+        <h1 contenteditable="true">${esc(r.student)}</h1>
+        <div class="rp-meta">${esc(new Date(r.when).toLocaleDateString(undefined, { dateStyle: 'long' }))} · ${r.n} ${r.n === 1 ? 'stroke' : 'strokes'} · ${esc(r.source)}</div>
+      </div>
+      <div class="rp-coach"><span contenteditable="true" id="rp-coach" data-placeholder="Coach or academy name">${esc(prefs.coach || '')}</span><small>Stroke Match</small></div>
+    </header>
+    <table class="rp-table"><thead><tr><th scope="col">Shot</th><th scope="col">Strokes</th><th scope="col">Average</th><th scope="col">${many ? 'First → last' : 'Trend'}</th><th scope="col">Best run</th></tr></thead><tbody>${rows}</tbody></table>
+    <div class="rp-cols">
+      <section><h2>What's working</h2><ul class="rp-works" contenteditable="true">${works}</ul></section>
+      <section><h2>Work on</h2>${fixes}</section>
+    </div>
+    <section class="rp-progress"><h2>Progress</h2>${charts}</section>
+    <section class="rp-notes-sec"><h2>Coach's notes</h2><div class="rp-notes" contenteditable="true" data-placeholder="Tap to add notes for the student or parents."></div></section>
+    <footer class="rp-foot">Measured from video with body tracking (Stroke Match). Average is the match score with the reference (0–100), or the share of checkpoints on target. Angles are estimates; hand speed is not racquet speed.</footer>`;
+}
+
+function openReport() {
+  const r = buildReport();
+  if (!r) { showMessage($('analyze-message'), 'Analyze a stroke or a session first, then make the report.', 'error'); return; }
+  $('report-page').innerHTML = reportHtml(r);
+  $('report-view').hidden = false;
+  document.body.classList.add('report-open');
+  $('report-view').scrollTop = 0;
+  $('rp-coach').addEventListener('input', (e) => { prefs.coach = e.target.textContent.trim(); savePrefs(); });
+}
+function closeReport() {
+  $('report-view').hidden = true;
+  document.body.classList.remove('report-open');
+}
+$('make-report').addEventListener('click', openReport);
+$('sr-report').addEventListener('click', openReport);
+$('report-close').addEventListener('click', closeReport);
+$('report-print').addEventListener('click', () => window.print());
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('report-view').hidden) closeReport(); });
 
 // ---------- boot ----------
 buildSetup();
