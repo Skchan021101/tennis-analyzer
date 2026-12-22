@@ -2,6 +2,7 @@
 
 import { buildSequence, speedSeries, torsoLength, bodyVisible, cutStroke, strokeQuality, pickStrokes, MIN_STROKE_GAP, VIEW_SPEED } from './analysis.js';
 import { shotConfig } from './shots.js';
+import { MicListener, HEARD_WITHIN } from './sound.js';
 
 const FRAME_MAX_DIM = 480;
 
@@ -151,6 +152,8 @@ export class LiveSession extends EventTarget {
     this.fpsEstimate = 0;
     this.config = { hand: 'R', shot: 'forehand', sensitivity: 1, view: 'side' };
     this.retained = new Map(); // bitmap -> number of captured strokes using it
+    this.mic = null;
+    this.heard = []; // { t, strength } of the last few seconds
     this.recentPeaks = []; // hand-speed peaks of the last few strokes
   }
 
@@ -169,10 +172,19 @@ export class LiveSession extends EventTarget {
 
   async openStream() {
     this.stopStream();
-    this.stream = await navigator.mediaDevices.getUserMedia({
-      audio: false,
-      video: { facingMode: { ideal: this.facing }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60 } },
-    });
+    const video = { facingMode: { ideal: this.facing }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60 } };
+    // The microphone hears the ball. Phones' voice clean-up would remove
+    // exactly that sound, so it's turned off. Without the microphone (refused,
+    // or none) everything else still works.
+    const audio = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+    try {
+      if (this.noMic) throw new Error('no microphone');
+      this.stream = await navigator.mediaDevices.getUserMedia({ audio, video });
+    } catch {
+      this.noMic = true; // don't ask again when the camera is switched
+      this.stream = await navigator.mediaDevices.getUserMedia({ audio: false, video });
+    }
+    try { this.mic = this.stream.getAudioTracks().length ? new MicListener(this.stream) : null; } catch { this.mic = null; }
     this.video.srcObject = this.stream;
     this.video.muted = true;
     this.video.playsInline = true;
@@ -188,6 +200,9 @@ export class LiveSession extends EventTarget {
   }
 
   stopStream() {
+    this.mic?.close();
+    this.mic = null;
+    this.heard = [];
     if (this.stream) this.stream.getTracks().forEach((t) => t.stop());
     this.stream = null;
   }
@@ -232,6 +247,8 @@ export class LiveSession extends EventTarget {
       this.fctx = this.fc.getContext('2d');
     }
     const t = performance.now() / 1000;
+    const heard = this.mic?.poll() || [];
+    this.heard = [...this.heard.filter((x) => x.t > t - 8), ...heard];
     let kps;
     try {
       kps = await this.estimator.estimate(v, w, h);
@@ -250,9 +267,11 @@ export class LiveSession extends EventTarget {
       const span = this.buffer[this.buffer.length - 1].t - this.buffer[this.buffer.length - 6].t;
       if (span > 0) this.fpsEstimate = 5 / span;
     }
-    this.dispatchEvent(new CustomEvent('frame', { detail: { kps, w, h, visible: bodyVisible(kps) } }));
+    this.dispatchEvent(new CustomEvent('frame', { detail: { t, kps, w, h, visible: bodyVisible(kps), heard } }));
     if (this.detecting) this.detect(t);
   }
+
+  heardAt(t) { return this.heard.find((h) => Math.abs(h.t - t) <= HEARD_WITHIN) || null; }
 
   detect(now) {
     const cfg = shotConfig(this.config.shot);
@@ -261,7 +280,7 @@ export class LiveSession extends EventTarget {
     // follows the preparation within MIN_STROKE_GAP takes its place.
     const look = Math.max(cfg.post, MIN_STROKE_GAP);
     const win = this.buffer.filter((s) => s.t >= now - (cfg.pre + look + 1.0));
-    if (win.length < 8 || win[win.length - 1].t - win[0].t < look + 0.5) return;
+    if (win.length < 8 || win[win.length - 1].t - win[0].t < cfg.post + 0.5) return;
     const seq = buildSequence(win, { fps, width: this.video.videoWidth, height: this.video.videoHeight });
     const torso = torsoLength(seq.frames);
     const wri = this.config.hand === 'L' ? 9 : 10;
@@ -283,7 +302,16 @@ export class LiveSession extends EventTarget {
       if (isMax && strokeQuality(seq, i, { hand: this.config.hand, torso, v }).ok) cands.push(i);
     }
     const picked = pickStrokes(cands, v, Math.round(MIN_STROKE_GAP * fps), fps);
-    const best = picked.find((i) => tOf(i) <= now - look && tOf(i) > this.lastContactT + MIN_STROKE_GAP - 0.05);
+    const isNew = (i) => tOf(i) > this.lastContactT + MIN_STROKE_GAP - 0.05;
+    let best = picked.find((i) => tOf(i) <= now - look && isNew(i));
+    // Hearing the ball at the hand's fastest moment settles it, so the stroke
+    // is called as soon as its follow-through is in: about a second sooner.
+    // Only for a swing about as fast as this player's others, so a bounce
+    // heard during the take-back isn't taken for the hit.
+    if (best == null && this.recentPeaks.length >= 3) {
+      const typical = [...this.recentPeaks].sort((x, y) => x - y)[this.recentPeaks.length >> 1];
+      best = picked.find((i) => tOf(i) <= now - cfg.post && isNew(i) && v[i] >= 0.75 * typical && this.heardAt(tOf(i)));
+    }
     if (best == null) return;
     const tc = tOf(best);
     if (tc - cfg.pre < this.buffer[0].t - 0.05) return; // not enough lead-in recorded yet
@@ -303,7 +331,7 @@ export class LiveSession extends EventTarget {
       return bestS.bmp;
     });
     for (const b of new Set(bitmaps)) this.retained.set(b, (this.retained.get(b) || 0) + 1);
-    this.dispatchEvent(new CustomEvent('stroke', { detail: { stroke, bitmaps, width: full.width, height: full.height } }));
+    this.dispatchEvent(new CustomEvent('stroke', { detail: { stroke, bitmaps, width: full.width, height: full.height, heard: !!this.heardAt(tc) } }));
   }
 }
 

@@ -2,19 +2,15 @@
 // side-by-side video with skeletons, or both skeletons overlaid.
 
 import { EDGES, CANON_EDGES, C, anchors, indexFromU, uFromIndex, poseAt } from './analysis.js';
+import { limbLengths, shapeAt, poseOnBody } from './compare.js';
 
 const COLORS = {
-  student: '#e3f25a',
-  ref: '#7cd0ff',
-  bg: '#11273a',
-  court: '#1c3d59',
+  student: '#dff03a',
+  ref: '#a9dcff',
+  bg: '#0d3a63',
+  ground: '#2f6b52',
   line: 'rgba(255,255,255,0.55)',
 };
-
-function cssVar(name, fallback) {
-  const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-  return v || fallback;
-}
 
 function interpFrame(frames, idx) {
   const i0 = Math.max(0, Math.min(frames.length - 1, Math.floor(idx)));
@@ -25,7 +21,9 @@ function interpFrame(frames, idx) {
 
 function bbox(frames) {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  for (const f of frames) for (const p of f) {
+  // A point the camera couldn't see may be anywhere: leave it out.
+  const seen = frames.flat().filter((p) => !(p[2] < 0.2));
+  for (const p of seen.length > 20 ? seen : frames.flat()) {
     x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]); x1 = Math.max(x1, p[0]); y1 = Math.max(y1, p[1]);
   }
   const pad = 0.12 * Math.max(x1 - x0, y1 - y0);
@@ -71,6 +69,7 @@ export class StrokeViewer {
         <select data-act="speed" aria-label="Playback speed">
           <option value="0.25">¼×</option><option value="0.5" selected>½×</option><option value="1">1×</option>
         </select>
+        <button type="button" class="btn btn-ghost btn-small" data-act="whole" aria-pressed="false" hidden>Whole picture</button>
         <button type="button" class="btn btn-ghost btn-small" data-act="skeleton" aria-pressed="true" hidden>Skeleton on</button>
         <div class="seg" role="group" aria-label="View">
           <button type="button" data-mode="side" aria-pressed="true">Side by side</button>
@@ -89,12 +88,21 @@ export class StrokeViewer {
     this.skelBtn.setAttribute('aria-pressed', String(this.showSkeleton));
     this.skelBtn.textContent = this.showSkeleton ? 'Skeleton on' : 'Skeleton off';
     this.skelBtn.addEventListener('click', () => this.setSkeleton(!this.showSkeleton));
+    this.whole = false; // both players at the same size, or the whole camera picture
+    this.wholeBtn = root.querySelector('[data-act="whole"]');
+    this.wholeBtn.addEventListener('click', () => {
+      this.whole = !this.whole;
+      this.wholeBtn.setAttribute('aria-pressed', String(this.whole));
+      this.wholeBtn.textContent = this.whole ? 'Same size' : 'Whole picture';
+      this.resize();
+    });
     this.scrub.addEventListener('input', () => { this.pause(); this.pos = +this.scrub.value; this.draw(); });
     this.playBtn.addEventListener('click', () => (this.playing ? this.pause() : this.play()));
     root.querySelector('[data-act="speed"]').addEventListener('change', (e) => { this.speed = +e.target.value; });
     root.querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('click', () => this.setMode(b.dataset.mode)));
     this.ro = new ResizeObserver(() => this.resize());
     this.ro.observe(root);
+    document.fonts?.load('600 16px "Barlow Condensed"').then(() => this.draw(), () => {});
   }
 
   setMode(mode) {
@@ -118,7 +126,7 @@ export class StrokeViewer {
 
   updateSkeletonBtn() {
     const hasVideo = [this.student, this.ref].some((s) => s?.images?.length);
-    this.skelBtn.hidden = !hasVideo || this.mode !== 'side';
+    this.skelBtn.hidden = this.wholeBtn.hidden = !hasVideo || this.mode !== 'side';
   }
 
   // side: { analysis, frames (pixel keypoints), width, height, images?, label }
@@ -127,7 +135,11 @@ export class StrokeViewer {
     this.student = student;
     this.ref = ref || null;
     if (phases) this.phases = phases;
-    for (const s of [student, ref]) if (s && !s.images?.length) s.box = bbox(s.frames);
+    for (const s of [student, ref]) if (s) s.box = bbox(s.frames);
+    // The reference faces the way the student does.
+    if (ref) ref.flip = !!ref.analysis.dir && !!student.analysis.dir && ref.analysis.dir !== student.analysis.dir;
+    this.lens = limbLengths(student.analysis);
+    this.refLens = ref ? limbLengths(ref.analysis) : null;
     this.master = this.ref || this.student;
     this.aM = anchors(this.master.analysis.events);
     this.aS = anchors(student.analysis.events);
@@ -135,7 +147,7 @@ export class StrokeViewer {
     this.root.querySelector('[data-ref-panel]').hidden = !this.ref;
     this.root.classList.toggle('single', !this.ref);
     this.root.querySelector('[data-cap="student"]').textContent = student.label || 'Student';
-    this.root.querySelector('[data-cap="ref"]').textContent = ref?.label || '';
+    this.root.querySelector('[data-cap="ref"]').textContent = ref ? `${ref.label}${ref.flip ? ' (mirrored)' : ''}` : '';
     this.root.querySelector('.overlay figcaption .key-ref').hidden = !this.ref;
     this.updateSkeletonBtn();
     const n = this.master.frames.length - 1;
@@ -146,12 +158,14 @@ export class StrokeViewer {
     const marks = [[ev.prep, this.phases[0]], [ev.contact, this.phases[1]], [ev.finish, this.phases[2]]];
     // Stagger labels that would collide.
     let lastPct = -100, low = false, anyLow = false;
-    this.ticks.innerHTML = marks.map(([i, name]) => {
+    // The outer two lean away from the middle one.
+    const lean = (k, pct) => (k === 0 && pct > 18 ? 'first' : k === 2 && pct < 82 ? 'last' : '');
+    this.ticks.innerHTML = marks.map(([i, name], k) => {
       const pct = (100 * i) / n;
       low = pct - lastPct < 16 ? !low : false;
       anyLow = anyLow || low;
       lastPct = pct;
-      return `<span class="${low ? 'low' : ''}" style="left:${pct}%">${name}</span>`;
+      return `<span class="${low ? 'low' : ''} ${lean(k, pct)}" style="left:${pct}%">${name}</span>`;
     }).join('');
     this.ticks.parentElement.classList.toggle('two-rows', anyLow);
     this.resize();
@@ -176,12 +190,30 @@ export class StrokeViewer {
     };
     if (this.student) {
       const asp = (s) => (s.images?.length ? s.images[0].width / s.images[0].height : s.width && s.height ? s.width / s.height : 4 / 3);
-      const a = this.ref ? Math.max(0.6, Math.min(asp(this.student), 1.4)) : asp(this.student);
+      // Side by side at the same size, a player fits a tall panel best.
+      const fit = !this.whole && this.ref;
+      // but a wide swing leaves it half empty, so then the panel gets shorter.
+      const shape = (s) => [s.box.w / s.analysis.torso, s.box.h / s.analysis.torso];
+      const wide = fit ? Math.max(...[this.student, this.ref].map((s) => shape(s)[0])) / Math.max(...[this.student, this.ref].map((s) => shape(s)[1])) : 0;
+      const a = fit ? Math.max(0.78, Math.min(1.1, wide || 0.78)) : this.ref ? Math.max(0.6, Math.min(asp(this.student), 1.4)) : asp(this.student);
       size(this.canvases.student, Math.max(0.5, Math.min(a, 1.8)));
       if (this.ref) size(this.canvases.ref, Math.max(0.5, Math.min(a, 1.8)));
       size(this.canvases.overlay, 4 / 3);
+      this.layout(fit);
     }
     this.draw();
+  }
+
+  // Show both players at the same body size, feet on the same line.
+  layout(fit) {
+    const sides = [this.student, this.ref].filter(Boolean);
+    for (const s of sides) s.fit = null;
+    const { width: W, height: H } = this.canvases.student;
+    if (!fit || !W || !H) return;
+    // Pixels per torso length that both players fit in.
+    const k = Math.min(...sides.map((s) => Math.min(W / (s.box.w / s.analysis.torso), H / (s.box.h / s.analysis.torso))));
+    if (!(k > 0) || !Number.isFinite(k)) return;
+    for (const s of sides) s.fit = k / s.analysis.torso;
   }
 
   play() {
@@ -235,28 +267,40 @@ export class StrokeViewer {
   drawPanel(canvas, side, idx, color) {
     const ctx = canvas.getContext('2d');
     const W = canvas.width, H = canvas.height;
-    ctx.fillStyle = cssVar('--stage', COLORS.bg);
+    ctx.fillStyle = COLORS.bg;
     ctx.fillRect(0, 0, W, H);
     let tf;
     const video = !!side.images?.length;
-    if (video) {
+    const flip = side.flip ? (p) => [W - p[0], p[1]] : (p) => p;
+    const picture = (img, x, y, w, h) => {
+      ctx.save();
+      if (side.flip) { ctx.translate(W, 0); ctx.scale(-1, 1); }
+      try { ctx.drawImage(img, x, y, w, h); } catch { /* frame no longer available; still draw the skeleton */ }
+      ctx.restore();
+    };
+    if (video && side.fit) {
+      const img = side.images[Math.max(0, Math.min(side.images.length - 1, Math.round(idx)))];
+      const b = side.box, k = side.fit, ox = W / 2 - (b.x + b.w / 2) * k, oy = H - (b.y + b.h) * k;
+      picture(img, ox, oy, side.width * k, (img.height * side.width * k) / img.width);
+      tf = (p) => flip([ox + p[0] * k, oy + p[1] * k]);
+    } else if (video) {
       const img = side.images[Math.max(0, Math.min(side.images.length - 1, Math.round(idx)))];
       const k = Math.min(W / img.width, H / img.height);
       const dw = img.width * k, dh = img.height * k, ox = (W - dw) / 2, oy = (H - dh) / 2;
-      try { ctx.drawImage(img, ox, oy, dw, dh); } catch { /* frame no longer available; still draw the skeleton */ }
+      picture(img, ox, oy, dw, dh);
       const sx = dw / side.width;
-      tf = (p) => [ox + p[0] * sx, oy + p[1] * sx];
+      tf = (p) => flip([ox + p[0] * sx, oy + p[1] * sx]);
     } else {
       const b = side.box;
-      const k = Math.min(W / b.w, H / b.h);
-      const ox = (W - b.w * k) / 2, oy = (H - b.h * k) / 2;
-      tf = (p) => [ox + (p[0] - b.x) * k, oy + (p[1] - b.y) * k];
-      // Ground line under the feet.
+      const k = side.fit || Math.min(W / b.w, H / b.h);
+      const ox = (W - b.w * k) / 2, oy = side.fit ? H - b.h * k : (H - b.h * k) / 2;
+      tf = (p) => flip([ox + (p[0] - b.x) * k, oy + (p[1] - b.y) * k]);
+      // The court under the feet.
       let feet = -Infinity;
       for (const f of side.frames) feet = Math.max(feet, f[15][1], f[16][1]);
-      ctx.strokeStyle = COLORS.line; ctx.lineWidth = Math.max(1, W / 300);
       const gy = tf([0, feet + 6])[1];
-      ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(W, gy); ctx.stroke();
+      ctx.fillStyle = COLORS.ground; ctx.fillRect(0, gy, W, H - gy);
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, gy, W, Math.max(1, W / 300));
     }
     if (video && !this.showSkeleton) { this.drawStamp(ctx, side, idx, W, H); return; }
     const kps = interpFrame(side.frames, idx);
@@ -288,11 +332,11 @@ export class StrokeViewer {
     if (!label) return;
     const fs = Math.max(11, W / 26);
     ctx.font = `600 ${fs}px "Barlow Condensed", "Arial Narrow", sans-serif`;
-    const tw = ctx.measureText(label.toUpperCase()).width;
+    const tw = ctx.measureText(label).width;
     ctx.fillStyle = 'rgba(0,0,0,0.55)';
     ctx.fillRect(fs * 0.6, fs * 0.6, tw + fs, fs * 1.6);
     ctx.fillStyle = '#fff';
-    ctx.fillText(label.toUpperCase(), fs * 1.1, fs * 1.75);
+    ctx.fillText(label, fs * 1.1, fs * 1.75);
   }
 
   drawSkeleton(ctx, pts, edges, color, W, thick = []) {
@@ -315,10 +359,10 @@ export class StrokeViewer {
   drawOverlay(canvas, s, r) {
     const ctx = canvas.getContext('2d');
     const W = canvas.width, H = canvas.height;
-    ctx.fillStyle = cssVar('--stage', COLORS.bg);
+    ctx.fillStyle = COLORS.bg;
     ctx.fillRect(0, 0, W, H);
     // Canonical space: hips at the origin, torso = 1, y up, swing toward +x.
-    const yTop = 3.1, yBot = -1.5;
+    const yTop = 3.1, yBot = -2.1; // down to the feet
     const k = H / (yTop - yBot);
     const tf = (p) => [W / 2 + p[0] * k, (yTop - p[1]) * k];
     ctx.strokeStyle = COLORS.line; ctx.lineWidth = 1;
@@ -330,7 +374,6 @@ export class StrokeViewer {
     ctx.fillStyle = COLORS.line;
     ctx.fillText('shoulders', 8, tf([0, 1])[1] - 5);
     ctx.fillText('hips', 8, tf([0, 0])[1] - 5);
-    ctx.fillText('swing direction →', W - ctx.measureText('swing direction →').width - 8, H - 8);
     const hitArm = [[C.hitSho, C.hitElb], [C.hitElb, C.hitWri]];
     const trail = (an, upto, color) => {
       ctx.strokeStyle = color; ctx.globalAlpha = 0.4; ctx.lineWidth = Math.max(1.5, W / 300);
@@ -341,19 +384,22 @@ export class StrokeViewer {
       }
       ctx.stroke(); ctx.globalAlpha = 1;
     };
+    let ghost = null;
     if (this.ref) {
-      trail(this.ref.analysis, r, COLORS.ref);
-      this.drawSkeleton(ctx, poseAt(this.ref.analysis, r).map(tf), CANON_EDGES, COLORS.ref, W, hitArm);
+      // The reference on the student's body, so a taller or shorter player
+      // doesn't look like a different swing.
+      ghost = poseOnBody(this.student.analysis, s, shapeAt(this.ref.analysis, r, this.refLens), this.lens);
+      this.drawSkeleton(ctx, ghost.map(tf), CANON_EDGES, COLORS.ref, W, hitArm);
     }
     trail(this.student.analysis, s, COLORS.student);
     this.drawSkeleton(ctx, poseAt(this.student.analysis, s).map(tf), CANON_EDGES, COLORS.student, W, hitArm);
-    const head = (an, idx, color) => {
-      const p = tf(poseAt(an, idx)[C.head]);
+    const head = (pose, color) => {
+      const p = tf(pose[C.head]);
       ctx.strokeStyle = color; ctx.lineWidth = Math.max(2, W / 170);
       ctx.beginPath(); ctx.arc(p[0], p[1], k * 0.16, 0, Math.PI * 2); ctx.stroke();
     };
-    if (this.ref) head(this.ref.analysis, r, COLORS.ref);
-    head(this.student.analysis, s, COLORS.student);
+    if (ghost) head(ghost, COLORS.ref);
+    head(poseAt(this.student.analysis, s), COLORS.student);
   }
 
   destroy() {
@@ -370,5 +416,5 @@ export function drawSide(canvas, side, idx, color, { phases = ['Preparation', 'C
   const v = Object.create(StrokeViewer.prototype);
   v.showSkeleton = skeleton;
   v.phases = phases;
-  v.drawPanel(canvas, side, idx, color);
+  v.drawPanel(canvas, side.fit ? { ...side, fit: null } : side, idx, color);
 }

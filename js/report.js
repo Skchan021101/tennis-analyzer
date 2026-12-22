@@ -52,12 +52,13 @@ export function aggregateFindings(items, order = Object.keys(SHOT_BY_ID), { refN
         });
       }
       for (const direction of ['lo', 'hi']) {
-        const off = rows.filter((r) => (r.status === 'work' || r.status === 'close') && r.direction === direction);
+        // Just outside the pros' range is no fault.
+        const off = rows.filter((r) => (r.status === 'work' || (r.status === 'close' && r.source !== 'pros')) && r.direction === direction);
         if (!off.length || off.length / n < FIX_SHARE) continue;
         const source = mostCommon(off.map((r) => r.source));
         const s = formatMetric(key, median(off.map((r) => r.student)));
         const t = mostCommon(off.map((r) => r.targetText));
-        const ref = source === 'ref' ? refName : 'the guide range';
+        const ref = source === 'ref' ? refName : source === 'pros' ? 'the pros' : 'the guide range';
         fixes.push({
           key, direction, label: METRICS[key].label, share: off.length / n, count: off.length, rated,
           severity: off.reduce((a, r) => a + r.severity, 0) / off.length,
@@ -67,7 +68,7 @@ export function aggregateFindings(items, order = Object.keys(SHOT_BY_ID), { refN
         });
       }
     }
-    works.sort((a, b) => (a.source === 'ref' ? 0 : 1) - (b.source === 'ref' ? 0 : 1) || b.share - a.share);
+    works.sort((a, b) => (a.source === 'guide' ? 1 : 0) - (b.source === 'guide' ? 1 : 0) || b.share - a.share);
     fixes.sort((a, b) => b.count - a.count || b.severity - a.severity);
     shots.push({ shot, n, works: works.slice(0, 2), fixes: fixes.slice(0, 2) });
   }

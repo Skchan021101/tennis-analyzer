@@ -35,6 +35,7 @@ node rows.mjs                              # detect each stroke once, cache feat
 node perview.mjs                           # accuracy on players left out of training, per camera angle
 node final.mjs ../../js/shotmodel.js       # train the three models, print confidence calibration
 node lefty.mjs                             # left-handed check: same answer as the mirrored right-hander
+node ranges.mjs                            # how much skilled players differ -> js/proranges.js
 node library.mjs lib 5 && cp lib/starter.json ../../library/starter.json
 ```
 
@@ -43,6 +44,9 @@ node library.mjs lib 5 && cp lib/starter.json ../../library/starter.json
 that file isn't published with the app. Import it yourself with **Pro library → Import**.
 
 ## Notes
+
+- `VIEWS=side,behind node final.mjs ../../js/shotmodel.js` retrains only those models and keeps the
+  front one, which needs the THETIS videos.
 
 - One- or two-handed backhand labels for Tennis-MoCap and MvST players are set per player from the
   gap between the hands at contact (`BACKHAND_STYLE` in `features.mjs`). Players whose gap is

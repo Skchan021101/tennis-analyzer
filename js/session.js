@@ -49,6 +49,10 @@ export function summarizeSession(strokes, order = []) {
   return { total: strokes.length, groups };
 }
 
+// How strokes are scored. 2: against the range of all the pros. Scores from
+// different editions can't be drawn on one line.
+export const SCORING = 2;
+
 // A good stroke: a match score of 75 or more (green on the score ring), or 75%
 // of the checkpoints on target.
 export const GOOD = 75;
@@ -100,10 +104,12 @@ export function sessionRecord(strokes, summary, meta) {
 // Each shot uses one measure throughout: match scores when any session has
 // them, otherwise checkpoints on target, so the line never mixes the two.
 // Returns [{ shot, metric, points: [{ t, value, count, id }] }] in `order`.
-export function progressByShot(records, student, order = []) {
+// scoring: only sessions scored that way (they can't share a line).
+export function progressByShot(records, student, order = [], scoring = null) {
   const byShot = new Map();
   for (const r of records) {
     if (r.kind !== 'session' || (student && r.student !== student)) continue;
+    if (scoring && (r.scoring || 1) !== scoring) continue;
     for (const g of r.groups || []) {
       if (g.avg == null) continue;
       if (!byShot.has(g.shot)) byShot.set(g.shot, []);

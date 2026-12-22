@@ -33,7 +33,10 @@ function practiceSet(view) {
     });
     for (let k = 0; k < 15; k++) { samples.push({ t, kps: r.frames[r.frames.length - 1] }); t += dt; }
   }
-  return { samples, truth, duration: t, width: refs[0].width, height: refs[0].height };
+  // Each stroke's own window: what a perfect scan would have measured.
+  const own = planWindows(refs.map((r, i) => { const s = SHOTS.find((x) => x.id === r.shot); return { t: truth[i], pre: s.pre, post: s.post }; }), { duration: t });
+  const needed = own.reduce((sum, w) => sum + (w.end - w.start), 0) * 30;
+  return { samples, truth, needed, duration: t, width: refs[0].width, height: refs[0].height };
 }
 
 // The two passes the app runs on a long clip, on recorded samples instead of
@@ -106,8 +109,10 @@ for (const view of ['side', 'behind']) {
     const extra = contacts.filter((c) => !set.truth.some((t) => Math.abs(c - t) < 0.15));
     assert.deepEqual(missed, [], 'every stroke found');
     assert.deepEqual(extra, [], 'no false strokes');
-    // The accurate model only runs on the stroke windows.
-    assert.ok(measured < 0.55 * set.samples.length, `measured ${measured} of ${set.samples.length} frames`);
+    // The accurate model only runs on the stroke windows, with little waste
+    // on false alarms and on strokes that might have been a serve.
+    assert.ok(measured < 1.25 * set.needed, `measured ${measured} frames, ${Math.round(set.needed)} needed`);
+    assert.ok(measured < 0.6 * set.samples.length, `measured ${measured} of ${set.samples.length} frames`);
   });
 
   test(`two passes give the contact and shot one full pass does (${view})`, () => {

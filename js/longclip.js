@@ -18,6 +18,9 @@ export const SCAN = { fps: 12, sensitivity: 2.5, relative: 0.12 };
 export const MEASURE_FPS = 30;
 export const WINDOW_PAD = 0.25; // seconds added either side of a stroke window
 export const MATCH_TOLERANCE = 0.5; // seconds between a scan hit and its measured contact
+// At the scan's low frame rate a short, sharp hit can look slower than its
+// take-back, so the scan reports the take-back. The real contact is then later.
+export const MATCH_LATE = 0.85;
 
 // How much of a stroke to measure, from the scan's guess of the shot. A serve
 // or overhead needs a long lead-in (toss and trophy position); other strokes
@@ -60,10 +63,11 @@ export function planWindows(hits, { pre, post, pad = WINDOW_PAD, duration = Infi
 // detect(options) returns contact frame indices for this window's sequence;
 // timeOf(i) gives a frame's clip time. A hit with no stroke found is looked
 // for again with lenient settings; one that still has none was a false alarm.
-export function confirmStrokes(hits, detect, timeOf, { tolerance = MATCH_TOLERANCE, gap = 1.6 } = {}) {
-  const near = (i) => hits.some((h) => Math.abs(timeOf(i) - h) <= tolerance);
+export function confirmStrokes(hits, detect, timeOf, { tolerance = MATCH_TOLERANCE, late = MATCH_LATE, gap = 1.6 } = {}) {
+  const match = (i, h) => timeOf(i) - h >= -tolerance && timeOf(i) - h <= late;
+  const near = (i) => hits.some((h) => match(i, h));
   const kept = detect({}).filter(near);
-  const covered = (h) => kept.some((i) => Math.abs(timeOf(i) - h) <= tolerance);
+  const covered = (h) => kept.some((i) => match(i, h));
   if (hits.some((h) => !covered(h))) {
     for (const i of detect({ sensitivity: 2.5, relative: 0.3 }).filter(near)) {
       if (kept.every((k) => Math.abs(timeOf(k) - timeOf(i)) >= gap)) kept.push(i);

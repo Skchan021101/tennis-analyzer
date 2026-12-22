@@ -11,8 +11,8 @@ import { drawSide, SIDE_COLORS } from './viewer.js';
 export const VIDEO_W = 1280, VIDEO_H = 720;
 const FONT = '"Barlow", system-ui, sans-serif';
 const COND = '"Barlow Condensed", "Arial Narrow", sans-serif';
-const INK = '#ffffff', MUTED = 'rgba(255,255,255,0.72)', BG = '#0f2233', BAR = '#132c42';
-const GOOD = '#7fd99a', FIX = '#ffb27a';
+const INK = '#ffffff', MUTED = 'rgba(255,255,255,0.72)', BG = '#0d3a63', BAR = '#17548c';
+const GOOD = '#7edba6', FIX = '#ff9d78';
 
 export function videoSupported() {
   return typeof MediaRecorder !== 'undefined' && typeof HTMLCanvasElement !== 'undefined'
@@ -115,11 +115,11 @@ export function makeRenderer(data) {
   const header = (ctx) => {
     ctx.fillStyle = BAR; ctx.fillRect(0, 0, VIDEO_W, HEAD);
     ctx.fillStyle = INK; ctx.font = `700 34px ${COND}`;
-    ctx.fillText(data.title.toUpperCase(), 24, 50);
+    ctx.fillText(data.title, 24, 50);
     if (data.scoreText) {
       ctx.font = `700 28px ${COND}`;
       const w = ctx.measureText(data.scoreText).width + 32;
-      ctx.fillStyle = data.scoreColor || '#2f6f9f';
+      ctx.fillStyle = data.scoreColor || '#17548c';
       roundRect(ctx, VIDEO_W - w - 20, 17, w, 44, 22); ctx.fill();
       ctx.fillStyle = INK; ctx.fillText(data.scoreText, VIDEO_W - w - 4, 49);
     }
@@ -163,7 +163,7 @@ export function makeRenderer(data) {
       if (data.tips[0]) bullets(ctx, [data.tips[0]], x, fy + 12, data.works[0] ? colW : VIDEO_W - 48, { mark: '→', color: FIX, size: 22, maxLines: 3 });
     } else {
       ctx.font = `700 30px ${COND}`; ctx.fillStyle = INK;
-      ctx.fillText((seg.label || '').toUpperCase(), 24, fy + 48);
+      ctx.fillText(seg.label || '', 24, fy + 48);
       ctx.font = `500 20px ${FONT}`; ctx.fillStyle = MUTED;
       ctx.fillText(data.subtitle || '', 24, fy + 82);
       brand(ctx, fy + 82);
@@ -173,10 +173,10 @@ export function makeRenderer(data) {
   function drawTitle(ctx) {
     ctx.fillStyle = BG; ctx.fillRect(0, 0, VIDEO_W, VIDEO_H);
     ctx.fillStyle = INK; ctx.font = `700 72px ${COND}`;
-    ctx.fillText(data.title.toUpperCase(), 80, 300);
+    ctx.fillText(data.title, 80, 300);
     ctx.font = `500 30px ${FONT}`; ctx.fillStyle = MUTED;
     wrap(ctx, data.subtitle || '', VIDEO_W - 160).slice(0, 2).forEach((l, i) => ctx.fillText(l, 80, 360 + i * 40));
-    if (data.scoreText) { ctx.font = `700 44px ${COND}`; ctx.fillStyle = data.scoreColor || '#7cd0ff'; ctx.fillText(data.scoreText, 80, 470); }
+    if (data.scoreText) { ctx.font = `700 44px ${COND}`; ctx.fillStyle = data.scoreColor || '#dff03a'; ctx.fillText(data.scoreText, 80, 470); }
     brand(ctx, VIDEO_H - 40);
   }
 
