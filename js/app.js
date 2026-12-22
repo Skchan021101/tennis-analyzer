@@ -1184,8 +1184,8 @@ function drawLiveOverlay({ t, kps, w, h, visible, heard = [] }) {
   if (visible) {
     drawRing(ctx, kps, paused ? 'ready' : r.phase, u);
     drawFigure(ctx, kps, state.hand, u);
+    drawRibbon(ctx, trace.shown(t), u);
   }
-  drawRibbon(ctx, trace.shown(t), u);
   // The last call dims while the next stroke is hit, and comes back if that
   // turned out to be a practice swing.
   if (r.phase === 'swing' && !paused) { guide.swing = t; $('live-call').classList.add('old'); stopReplay(); }
@@ -1196,7 +1196,7 @@ function drawLiveOverlay({ t, kps, w, h, visible, heard = [] }) {
   if (say !== guide.text) { guide.text = say; guide.since = t; }
   const show = !!say && t - guide.since > 1;
   $('live-guide').hidden = !show;
-  if (show) { $('live-guide-text').textContent = say; $('live-guide').classList.toggle('hint-only', visible); }
+  if (show) { if (replay.c) stopReplay(); $('live-guide-text').textContent = say; $('live-guide').classList.toggle('hint-only', visible); }
 }
 const LIVE_WORDS = { search: 'Looking for the player', ready: 'Ready', load: 'Getting set', swing: 'Swing', finish: 'Follow-through' };
 const guide = { text: null, since: 0, swing: null };
