@@ -655,7 +655,7 @@ const IMPORTANCE = { contactFront: 1.3, contactHeight: 1.2, contactElbow: 1.2, l
 
 // range: how skilled players do this shot from this angle (js/proranges.js).
 // Pros differ from each other, so with a range a checkpoint is only off when it
-// is outside what they do (stretched to include the reference on screen).
+// is outside what they do, whoever is on screen.
 // pinned: compare with that one reference instead; the range then only says
 // how much difference is normal.
 export function evaluate(studentMetrics, refMetrics, shotId, refName = 'the pro', view = 'side', { range = null, pinned = false } = {}) {
@@ -670,7 +670,6 @@ export function evaluate(studentMetrics, refMetrics, shotId, refName = 'the pro'
     const usual = range?.metrics?.[key];
     if (usual && !(pinned && refMetrics?.[key] != null)) {
       lo = usual[0]; hi = usual[1];
-      if (refMetrics?.[key] != null) { lo = Math.min(lo, refMetrics[key]); hi = Math.max(hi, refMetrics[key]); }
       target = (lo + hi) / 2; targetText = `${formatMetric(key, lo)} – ${formatMetric(key, hi)}`; source = 'pros';
     } else if (refMetrics && refMetrics[key] != null) {
       target = refMetrics[key]; targetText = formatMetric(key, target); source = 'ref';

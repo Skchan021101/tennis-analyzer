@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import * as A from '../js/analysis.js';
-import { planWindows, strokeSpan, confirmStrokes, secondsLeft, paceMeter, fmtLeft, framePicker, sourceStep, missingTimes, playPays, measureGuess, jobShare, SCAN, MEASURE_FPS, MATCH_TOLERANCE } from '../js/longclip.js';
+import { planWindows, strokeSpan, confirmStrokes, secondsLeft, paceMeter, fmtLeft, framePicker, sourceStep, missingTimes, playPays, measureGuess, jobShare, missingAround, SCAN, MEASURE_FPS, MATCH_TOLERANCE } from '../js/longclip.js';
 import { SHOTS } from '../js/shots.js';
 
 const lib = JSON.parse(fs.readFileSync(new URL('../library/starter.json', import.meta.url)));
@@ -193,4 +193,36 @@ test('the time left follows the pace of the last few seconds, not a slow start',
   assert.ok(Math.abs(last - 20) < 0.5, `200 frames at 0.1 s: ${last}`);
   for (let i = 201; i <= 240; i++) last = left(30 + (i - 200) * 0.5, i, 400);
   assert.ok(Math.abs(last - 80) < 2, `slower now, 160 frames at 0.5 s: ${last}`);
+});
+
+test('a stroke inside its window counts even when the scan was more than half a second out', () => {
+  const timeOf = (i) => i / 30, at = (...t) => () => t.map((x) => Math.round(x * 30));
+  const w = { start: 1.07, end: 3.37 };
+  // The scan caught the follow-through at 2.42 s; the hit was at 1.73 s.
+  assert.deepEqual(confirmStrokes([2.42], at(1.73), timeOf), [], 'without the window it was dropped');
+  assert.deepEqual(confirmStrokes([2.42], at(1.73), timeOf, w), [52]);
+  // Half a swing at the edge of the window is not a stroke.
+  assert.deepEqual(confirmStrokes([2.42], at(1.2, 1.73), timeOf, w), [52]);
+});
+
+test('a window grows until each stroke has its take-back and follow-through', () => {
+  const w = { start: 20.65, end: 22.95, pre: 1.1, post: 0.7 };
+  const round = (xs) => xs.map((x) => x.map((v) => +v.toFixed(2)));
+  assert.deepEqual(round(missingAround([22.7], w)), [[22.95, 23.4]], 'a late hit: the follow-through');
+  assert.deepEqual(round(missingAround([21.2], w)), [[20.1, 20.65]], 'an early hit: the take-back');
+  assert.deepEqual(missingAround([22], w), [], 'nothing missing');
+  assert.deepEqual(round(missingAround([], w)), [[22.95, 23.85]], 'nothing found: the hit may still be to come');
+  assert.deepEqual(missingAround([], w, 23), [], 'nothing left to look at');
+  assert.deepEqual(missingAround([22.7], w, 23), [], 'the clip ends there');
+});
+
+test('pieces of a clip join into one without a gap or a doubled frame', async () => {
+  const { joinClips } = await import('../js/capture.js');
+  const body = (x) => Array.from({ length: 17 }, (_, j) => [x + j, j * 10, 0.9]);
+  const piece = (a, n) => ({ fps: 30, timeScale: 1, width: 640, height: 360, samples: Array.from({ length: n }, (_, k) => ({ t: a + k / 30, kps: body((a + k / 30) * 100) })) });
+  const r = joinClips([piece(2, 30), piece(1, 31), piece(3, 15)]); // measured middle, before, after
+  assert.equal(r.seq.t0, 1);
+  assert.equal(r.seq.frames.length, 75);
+  assert.ok(r.seq.frames.every((f, i) => Math.abs(f[0][0] - (100 + (i * 100) / 30)) < 4));
+  assert.ok(Math.abs(r.videoTime(30) - 2) < 1e-9);
 });

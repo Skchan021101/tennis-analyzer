@@ -50,7 +50,8 @@ with TensorFlow.js.
 - **Long clips** (over 30 seconds) are tracked in two passes so they don't take forever. First the
   fast pose model scans the whole clip at 12 frames a second to find the swings. Then the accurate
   model measures only a short window around each swing at full frame rate: 1.1 s before contact,
-  or 1.8 s for a possible serve or overhead. Progress shows the step and the time left, and the
+  or 1.8 s for a possible serve or overhead. If a stroke turns out to be near the edge, a
+  little more is measured so its take-back and follow-through are whole. Progress shows the step and the time left, and the
   screen is kept on. Keep the page open while it works: phones pause web pages in the background.
   On a synthetic 100-second practice set the scan found all 21 strokes. The accurate model then
   ran on about half the frames, and contact and shot type came out the same as one full pass.
@@ -80,7 +81,8 @@ with TensorFlow.js.
     student's own video frames above those of the player they are compared with, when they have video.
   - Side-by-side playback, lined up phase by phase, with both players the same size and facing the
     same way, or one drawn over the other. The player shown is the one who swings most like the
-    student from the same angle; players on video always come before drawings.
+    student from the same angle; players on video always come before drawings. Who is shown never
+    changes the score.
   - A 0–100 match score: half from the direction of each arm, leg and the trunk at four key moments,
     half from the measured checkpoints.
   - All the measurements, folded away: knee bend, elbow at contact, contact height, contact in

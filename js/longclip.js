@@ -22,6 +22,8 @@ export const MATCH_TOLERANCE = 0.5; // seconds between a scan hit and its measur
 // At the scan's low frame rate a short, sharp hit can look slower than its
 // take-back, so the scan reports the take-back. The real contact is then later.
 export const MATCH_LATE = 0.85;
+export const LOOK_ON = 0.9; // seconds measured after a window with no stroke in it
+export const EDGE = 0.3; // seconds from a window's edge where a swing may be cut in half
 
 // How much of a stroke to measure, from the scan's guess of the shot. A serve
 // or overhead needs a long lead-in (toss and trophy position); other strokes
@@ -43,8 +45,8 @@ export function strokeSpan(shots, chosen, guess) {
 // Windows to measure, in clip seconds (slow motion already taken out).
 // hits: contact times from the scan, or { t, pre, post } with each stroke's
 // own span. pre/post: the span for plain times (see shots.js). Returns
-// [{ start, end, hits: [times] }], sorted, merged where they overlap and kept
-// within [0, duration].
+// [{ start, end, pre, post, hits: [times] }], sorted, merged where they overlap
+// and kept within [0, duration]; pre and post are the longest span in it.
 export function planWindows(hits, { pre, post, pad = WINDOW_PAD, duration = Infinity } = {}) {
   const out = [];
   const list = hits.map((h) => (typeof h === 'number' ? { t: h, pre, post } : h)).sort((a, b) => a.t - b.t);
@@ -54,20 +56,25 @@ export function planWindows(hits, { pre, post, pad = WINDOW_PAD, duration = Infi
     const last = out[out.length - 1];
     if (last && start <= last.end) {
       last.end = Math.max(last.end, end);
+      last.pre = Math.max(last.pre, a); last.post = Math.max(last.post, b);
       last.hits.push(t);
-    } else out.push({ start, end, hits: [t] });
+    } else out.push({ start, end, pre: a, post: b, hits: [t] });
   }
   return out;
 }
 
-// Contacts measured in one window that belong to the scan's hits.
-// detect(options) returns contact frame indices for this window's sequence;
-// timeOf(i) gives a frame's clip time. A hit with no stroke found is looked
-// for again with lenient settings; one that still has none was a false alarm.
-export function confirmStrokes(hits, detect, timeOf, { tolerance = MATCH_TOLERANCE, late = MATCH_LATE, gap = 1.6 } = {}) {
+// The strokes measured in one window. detect(options) returns contact frame
+// indices for this window's sequence; timeOf(i) gives a frame's clip time.
+// Every stroke well inside the window (start to end) counts: the scan can be
+// more than half a second out, for instance on the follow-through. At its edges
+// only one near a scan hit does, because the rest may be half a swing. A hit
+// with no stroke found is looked for again with lenient settings; one that
+// still has none was a false alarm.
+export function confirmStrokes(hits, detect, timeOf, { start = Infinity, end = -Infinity, tolerance = MATCH_TOLERANCE, late = MATCH_LATE, gap = 1.6 } = {}) {
   const match = (i, h) => timeOf(i) - h >= -tolerance && timeOf(i) - h <= late;
   const near = (i) => hits.some((h) => match(i, h));
-  const kept = detect({}).filter(near);
+  const inside = (i) => timeOf(i) >= start + EDGE && timeOf(i) <= end - EDGE;
+  const kept = detect({}).filter((i) => near(i) || inside(i));
   const covered = (h) => kept.some((i) => match(i, h));
   if (hits.some((h) => !covered(h))) {
     for (const i of detect({ sensitivity: 2.5, relative: 0.3 }).filter(near)) {
@@ -75,6 +82,16 @@ export function confirmStrokes(hits, detect, timeOf, { tolerance = MATCH_TOLERAN
     }
   }
   return kept.sort((a, b) => a - b);
+}
+
+// What is still to be measured around a window so that every stroke in it has
+// its whole take-back and follow-through: [[from, to]], in clip seconds. With
+// no stroke in it, the scan may have seen the take-back and the hit is still
+// to come: a little further on.
+export function missingAround(times, { start, end, pre, post }, duration = Infinity) {
+  if (!times.length) return [[end, Math.min(duration, end + LOOK_ON)]].filter(([a, b]) => b - a > 0.1);
+  const from = Math.max(0, Math.min(...times) - pre), to = Math.min(duration, Math.max(...times) + post);
+  return [[from, start], [end, to]].filter(([a, b]) => b - a > 0.1);
 }
 
 // ---------- reading frames from a playing video ----------

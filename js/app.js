@@ -1,7 +1,7 @@
 import { SHOTS, SHOT_BY_ID, VIEWS, AUTO, METRICS, CALLS, cueFor, shotFromName } from './shots.js';
 import * as A from './analysis.js';
 import { createEstimator } from './pose.js';
-import { openVideo, processClip, extractFrames, MAX_CLIP_SECONDS, MAX_CLIP_TEXT, bitmapsToBlobs, blobsToBitmaps, LiveSession } from './capture.js';
+import { openVideo, processClip, joinClips, extractFrames, MAX_CLIP_SECONDS, MAX_CLIP_TEXT, bitmapsToBlobs, blobsToBitmaps, LiveSession } from './capture.js';
 import * as store from './store.js';
 import { StrokeViewer, SIDE_COLORS } from './viewer.js';
 import { makeDemoSamples, DEMO_SIZE } from './demo.js';
@@ -15,7 +15,7 @@ import { drawMoment, drawMomentPhoto, reach } from './moments.js';
 import { SwingTrace, drawFigure, drawRibbon, drawRing, BALL, courtBackdrop } from './swingdraw.js';
 import { TrackView, poseTrack, recordTrack } from './trackview.js';
 import { SwingTracker, liveStats, framing } from './tracker.js';
-import { LONG_CLIP, MAX_CLIP, SCAN, SCAN_RATE, MEASURE_FPS, strokeSpan, planWindows, confirmStrokes, secondsLeft, paceMeter, fmtLeft, measureGuess, jobShare } from './longclip.js';
+import { LONG_CLIP, MAX_CLIP, SCAN, SCAN_RATE, MEASURE_FPS, strokeSpan, planWindows, confirmStrokes, secondsLeft, paceMeter, fmtLeft, measureGuess, jobShare, missingAround } from './longclip.js';
 
 const APP_VERSION = 'Version 14';
 const $ = (id) => document.getElementById(id);
@@ -156,7 +156,7 @@ function candidateRefs(shot) {
 
 // The reference that moves most like this stroke. A real person is easier to
 // learn from than a stick figure, so players on video always come first. This
-// only picks who is shown: the stroke is still held against all the pros.
+// only picks who is shown: judge() scores the stroke against the pros alone.
 function closestRef(analysis, shot) {
   let best = null;
   for (const ref of candidateRefs(shot)) {
@@ -180,15 +180,15 @@ function refForShot(analysis, shot) {
 }
 
 // Compare a stroke. Normally with how all the pros in js/proranges.js hit it
-// from this camera angle (stretched to include the coach's own reference, if
-// that is the one on screen); with one player when pinned. A player filmed
-// from another angle is never scored against: the numbers would mean nothing.
-// against: { an, view, own } or null.
+// from this camera angle, whoever is on screen: a clip the coach adds must not
+// change a student's score. With one player when pinned, or when there are no
+// pros for the shot. A player filmed from another angle is never scored
+// against: the numbers would mean nothing. against: { an, view } or null.
 function judge(an, shot, view, against, { pinned = false, name = 'the reference' } = {}) {
   const range = proRange(shot, view);
   const usable = against && against.view === view ? against.an : null;
   const alone = usable && (pinned || !range);
-  const ref = alone || (usable && against.own) ? usable : null;
+  const ref = alone ? usable : null;
   const evaluation = A.evaluate(an.metrics, ref?.metrics || null, shot, name, view, { range, pinned: !!alone });
   const shape = compareShape(an, { range: alone ? null : range, ref, spread: range });
   const score = matchScore(shape, evaluation.rows);
@@ -197,7 +197,7 @@ function judge(an, shot, view, against, { pinned = false, name = 'the reference'
   const target = alone ? strokeShape(ref) : range ? Object.fromEntries(MOMENTS.map((m) => [m.id, rangeShape(range, m.id)])) : null;
   return { evaluation, comparison, target, withPros: !alone && !!range, otherAngle: !!against && !usable };
 }
-const refAgainst = (ref) => (ref ? { an: refAnalysis(ref), view: ref.view, own: !ref.starter && !/^ref_(mocap|mvst)_/.test(ref.id) } : null);
+const refAgainst = (ref) => (ref ? { an: refAnalysis(ref), view: ref.view } : null);
 
 // What to tell the student first: the checkpoint furthest out, or a body
 // position clearly unlike the pros'. null when nothing stands out.
@@ -813,29 +813,52 @@ async function trackLongClip(video, timeScale, opts, signal) {
       show(`Step 1 of 2 · finding the strokes: ${fmtClock(Math.min(len, (i / n) * len))} of ${fmtClock(len)}`, scanLeft == null ? null : scanLeft + measureGuess({ ...soFar, len, perFrame }));
     },
   });
-  const { hits, windows, total } = plan(scan.seq);
-  let done = 0, measured = 0;
+  const { hits, windows, total: planned } = plan(scan.seq);
+  let done = 0, measured = 0, total = planned;
   const t0 = performance.now();
   const strokes = [], seqs = [scan.seq]; // the scan fills in between the measured windows
+  const count = (start, end) => Math.max(1, Math.floor((end - start) * MEASURE_FPS));
+  const measure = async (start, end) => {
+    const res = await processClip(video, accurate, {
+      fps: MEASURE_FPS, timeScale, signal, start: start * timeScale, end: end * timeScale,
+      onProgress: (i) => show(`Step 2 of 2 · measuring stroke ${Math.min(hits.length, measured + 1)} of ${hits.length}`, secondsLeft(since(t0), done + i, total) ?? (total - done - i) * perFrame),
+    });
+    done += count(start, end);
+    return res;
+  };
+  const found = [];
   for (const w of windows) {
-    let res;
+    let res, contacts;
+    const timeOf = (i) => res.seq.t0 + i / res.seq.fps;
+    const confirm = () => { contacts = confirmStrokes(w.hits, (o) => A.detectStrokes(res.seq, { ...opts, ...o }), timeOf, w); };
     try {
-      res = await processClip(video, accurate, {
-        fps: MEASURE_FPS, timeScale, signal, start: w.start * timeScale, end: w.end * timeScale,
-        onProgress: (i) => show(`Step 2 of 2 · measuring stroke ${Math.min(hits.length, measured + 1)} of ${hits.length}`, secondsLeft(since(t0), done + i, total) ?? (total - done - i) * perFrame),
-      });
+      res = await measure(w.start, w.end);
+      confirm();
+      // The scan can be early or late: read on until the whole swing is in.
+      // With nothing found, look a little further on, then complete what that gives.
+      const parts = [res];
+      for (let round = 0; round < 2 && (!round || contacts.length); round++) {
+        const more = missingAround(contacts.map(timeOf), w, len);
+        if (!more.length) break;
+        total += more.reduce((t, [a, b]) => t + count(a, b), 0);
+        for (const [a, b] of more) { parts.push(await measure(a, b)); w.start = Math.min(w.start, a); w.end = Math.max(w.end, b); }
+        res = joinClips(parts);
+        confirm();
+      }
     } catch (e) {
       // Cancel keeps the strokes measured so far (a clip replacing this one doesn't).
       if (e.name === 'AbortError' && clipAbort?.signal === signal && strokes.length) return { width: scan.width, height: scan.height, strokes, seqs, stopped: true };
       throw e;
     }
-    done += Math.max(1, Math.floor((w.end - w.start) * MEASURE_FPS));
     measured += w.hits.length;
     seqs.unshift(res.seq);
-    const timeOf = (i) => res.seq.t0 + i / res.seq.fps;
-    const contacts = confirmStrokes(w.hits, (o) => A.detectStrokes(res.seq, { ...opts, ...o }), timeOf);
-    strokes.push(...contacts.map((c) => clipStroke(res, c)));
+    for (const c of contacts) {
+      if (found.some((t) => Math.abs(t - timeOf(c)) < 1)) continue; // already measured with the stroke before
+      found.push(timeOf(c));
+      strokes.push(clipStroke(res, c));
+    }
   }
+  strokes.sort((a, b) => a.at - b.at);
   return { width: scan.width, height: scan.height, strokes, seqs };
 }
 
@@ -1715,7 +1738,7 @@ async function openSession(rec) {
   state.current = c;
   location.hash = '#analyze';
   await renderCurrent();
-  showMessage($('analyze-message'), `Opened ${rec.student}'s ${SHOT_BY_ID[c.shot].name.toLowerCase()} from ${fmtDate(rec.createdAt)}${images ? '' : ' (saved without video: the skeleton replays)'}. It is compared with your current references, so the score can differ from the one saved.`, 'ok');
+  showMessage($('analyze-message'), `Opened ${rec.student}'s ${SHOT_BY_ID[c.shot].name.toLowerCase()} from ${fmtDate(rec.createdAt)}${images ? '' : ' (saved without video: the skeleton replays)'}. The score is worked out again, so it can differ from the one saved.`, 'ok');
   viewer.jumpTo('contact');
 }
 
@@ -1872,7 +1895,7 @@ $('ref-save').addEventListener('click', async () => {
     $('ref-pick').hidden = true;
     URL.revokeObjectURL(clip.video.src);
     refDraft.clip = null;
-    showMessage($('ref-message'), `Saved as a ${SHOT_BY_ID[d.shot].name.toLowerCase()} reference. It is used automatically for that shot.`, 'ok');
+    showMessage($('ref-message'), `Saved as a ${SHOT_BY_ID[d.shot].name.toLowerCase()} reference. It is shown next to that shot from now on. ${proRange(d.shot, $('ref-view').value) ? 'The score still comes from the pros.' : 'There are no pros for this shot and angle yet, so it is scored against this clip.'}`, 'ok');
     renderLibrary();
   } catch (e) { showMessage($('ref-message'), `Couldn't save: ${e.message}`, 'error'); }
 });

@@ -176,6 +176,7 @@ export async function processClip(video, estimator, { fps = 30, timeScale = 1, o
     seq: buildSequence(samples, { fps, width: w, height: h }),
     width: w,
     height: h,
+    samples, fps, timeScale,
     videoTime: (frameIndexInSeq) => (samples[0]?.t ?? 0) * timeScale + frameIndexInSeq * step,
     done: samples.length / total,
   });
@@ -252,6 +253,19 @@ export async function processClip(video, estimator, { fps = 30, timeScale = 1, o
   await check();
   samples = samples.sort((a, b) => a.t - b.t);
   return result();
+}
+
+// Neighbouring pieces of one clip, measured one after the other, as one result.
+export function joinClips(parts) {
+  const { fps, width, height, timeScale } = parts[0];
+  const samples = [];
+  for (const s of parts.flatMap((p) => p.samples).sort((a, b) => a.t - b.t)) {
+    if (!samples.length || s.t - samples.at(-1).t > 0.5 / fps) samples.push(s); // not the same moment twice
+  }
+  return {
+    seq: buildSequence(samples, { fps, width, height }), width, height, samples, fps, timeScale, done: 1,
+    videoTime: (i) => (samples[0].t + i / fps) * timeScale,
+  };
 }
 
 function frameCanvas(w, h, maxDim = FRAME_MAX_DIM) {
