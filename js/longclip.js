@@ -14,7 +14,9 @@ export const MAX_CLIP = 20 * 60; // seconds of video
 // sets made of starter strokes (side-on and from behind), with the measuring
 // pass removing any false alarm; 10 fps missed 2 of 21 from behind. See
 // tests/longclip.test.mjs.
-export const SCAN = { fps: 12, sensitivity: 2.5, relative: 0.12 };
+// The scan is lenient: a stroke it misses is lost, a false alarm only costs a look.
+// At 12 pictures a second a real hit can be fast in just two of them.
+export const SCAN = { fps: 12, find: { sensitivity: 2.5, relative: 0.12, minFast: 2, seen: 0.2, body: 0.2 } };
 export const SCAN_RATE = 4; // the scan plays the clip up to this many times faster
 export const MEASURE_FPS = 30;
 export const WINDOW_PAD = 0.25; // seconds added either side of a stroke window

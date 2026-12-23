@@ -164,8 +164,8 @@ export function torsoLength(frames) {
   return t > 1e-6 ? t : 1;
 }
 
-export function bodyVisible(frame) {
-  return Math.min(frame[5][2], frame[6][2], frame[11][2], frame[12][2]) >= 0.3;
+export function bodyVisible(frame, least = 0.3) {
+  return Math.min(frame[5][2], frame[6][2], frame[11][2], frame[12][2]) >= least;
 }
 
 const handIdx = (hand) => (hand === 'L'
@@ -195,7 +195,7 @@ export const VIEW_SPEED = { side: 1, behind: 0.9, front: 0.7 };
 // Does a hand-speed peak look like a real swing? Rejects tracking glitches
 // (a point jumping for a frame or two), small movements (adjusting the grip,
 // bouncing the ball) and out-and-back jitter.
-export function strokeQuality(seq, contact, { hand = 'R', torso = null, v = null } = {}) {
+export function strokeQuality(seq, contact, { hand = 'R', torso = null, v = null, minFast = 3, seen = 0.25 } = {}) {
   const { frames, fps } = seq;
   const n = frames.length;
   torso = torso || torsoLength(frames);
@@ -224,10 +224,10 @@ export function strokeQuality(seq, contact, { hand = 'R', torso = null, v = null
   conf /= seenTo - seenFrom + 1;
 
   const reasons = [];
-  if (fastFrames < Math.max(3, Math.round(0.08 * fps))) reasons.push('spike');
+  if (fastFrames < Math.max(minFast, Math.round(0.08 * fps))) reasons.push('spike');
   if (travel < 0.7) reasons.push('small'); // a volley punch is short
   if (straightness < 0.6) reasons.push('jitter');
-  if (conf < 0.25) reasons.push('unseen');
+  if (conf < seen) reasons.push('unseen');
   return { ok: reasons.length === 0, reasons, peak, fastFrames, travel, straightness, conf };
 }
 
@@ -254,7 +254,7 @@ export function slidingMax(v, half) {
 }
 
 // Returns contact frame indices (peaks of hitting-hand speed).
-export function detectStrokes(seq, { hand = 'R', shot = 'forehand', sensitivity = 1, relative = 0.4, view = 'side' } = {}) {
+export function detectStrokes(seq, { hand = 'R', shot = 'forehand', sensitivity = 1, relative = 0.4, view = 'side', minFast, seen, body } = {}) {
   const cfg = shotConfig(shot);
   const { frames, fps } = seq;
   if (frames.length < 5) return [];
@@ -272,7 +272,7 @@ export function detectStrokes(seq, { hand = 'R', shot = 'forehand', sensitivity 
     for (let k = Math.max(0, i - half); k <= Math.min(v.length - 1, i + half); k++) {
       if (v[k] > v[i] || (v[k] === v[i] && k < i)) { isMax = false; break; }
     }
-    if (isMax && bodyVisible(frames[i]) && strokeQuality(seq, i, { hand, torso, v }).ok) candidates.push(i);
+    if (isMax && bodyVisible(frames[i], body) && strokeQuality(seq, i, { hand, torso, v, minFast, seen }).ok) candidates.push(i);
   }
   return pickStrokes(candidates, v, gap, fps);
 }

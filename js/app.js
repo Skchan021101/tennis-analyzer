@@ -793,7 +793,7 @@ async function trackLongClip(video, timeScale, opts, signal) {
   const show = (text, left) => { share = jobShare(since(begun), left, share); setProgress('', `${text} · ${fmtLeft(left)}`, share); };
   // Each swing's window: long for a serve or overhead, shorter for the rest.
   const plan = (seq) => {
-    const spans = A.detectStrokes(seq, { ...opts, sensitivity: SCAN.sensitivity, relative: SCAN.relative }).map((i) => {
+    const spans = A.detectStrokes(seq, { ...opts, ...SCAN.find }).map((i) => {
       const guess = opts.shot === 'auto' ? A.detectShot(A.cutStroke(seq, i, 'auto'), { hand: opts.hand, view: opts.view }) : null;
       return { t: seq.t0 + i / seq.fps, ...strokeSpan(SHOTS, opts.shot, guess) };
     });

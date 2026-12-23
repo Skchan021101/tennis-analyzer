@@ -47,7 +47,7 @@ function twoPass({ samples, duration, width, height }, view) {
   const scanned = [];
   for (let k = 0; Math.round((k * 30) / SCAN.fps) < samples.length; k++) scanned.push(samples[Math.round((k * 30) / SCAN.fps)]);
   const scanSeq = A.buildSequence(scanned, { fps: SCAN.fps, width, height });
-  const spans = A.detectStrokes(scanSeq, { ...opts, sensitivity: SCAN.sensitivity, relative: SCAN.relative }).map((i) => ({
+  const spans = A.detectStrokes(scanSeq, { ...opts, ...SCAN.find }).map((i) => ({
     t: scanSeq.t0 + i / scanSeq.fps,
     ...strokeSpan(SHOTS, 'auto', A.detectShot(A.cutStroke(scanSeq, i, 'auto'), { hand: 'R', view })),
   }));
