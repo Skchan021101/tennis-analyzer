@@ -152,7 +152,7 @@ async function playThrough(video, { from, to, step, maxRate, signal, onFrame, wa
   });
 }
 
-const jumpCost = new WeakMap(); // video -> ms to jump to a frame
+const jumpCost = new WeakMap(); // video -> ms to jump to a frame, lately
 
 // Run pose estimation over a whole clip, or over [start, end] of it (video
 // seconds).
@@ -217,26 +217,27 @@ export async function processClip(video, estimator, { fps = 30, timeScale = 1, o
       if (waiting > 1) await turn;
       await check();
     }
-    return ms / Math.max(1, times.length - 2);
+    if (times.length >= 12) jumpCost.set(video, ms / (times.length - 2));
   };
 
   await check();
   let own = null;
   lift = await withVideo(video, async () => { await seek(video, from); return canLift(video); });
   if (lift) {
-    // Playing only pays off when jumping is what holds things up, which
-    // depends on the video and the device: time some jumps first. Over a second
-    // of video, as jumps get slower further from a full picture in the file.
-    const enough = Math.max(12, Math.ceil(1 / step)), trial = jumpCost.has(video) ? 0 : Math.min(enough, total);
-    if (trial) {
-      const ms = await jump(Array.from({ length: trial }, (_, k) => from + k * step));
-      if (trial === enough) jumpCost.set(video, ms);
-      await turn;
-    }
-    if (total - trial > 15 && playPays({ jumpMs: jumpCost.get(video) || 0, modelMs: estimator.lastMs || 0, step, playRate: speed })) {
-      own = await withVideo(video, () => playThrough(video, {
-        from: from + trial * step, to, step, signal, maxRate: speed, onFrame: measure, waiting: () => waiting,
-      }).catch(() => null));
+    // Playing only pays off when jumping is what holds things up. That depends
+    // on the device and changes within a video, so the jumps are timed, a
+    // second of video at a time.
+    const second = Math.max(12, Math.ceil(1 / step));
+    for (let k = 0; k < total;) {
+      if (total - k > 15 && playPays({ jumpMs: jumpCost.get(video) || 0, modelMs: estimator.lastMs || 0, step, playRate: speed })) {
+        own = await withVideo(video, () => playThrough(video, {
+          from: from + k * step, to, step, signal, maxRate: speed, onFrame: measure, waiting: () => waiting,
+        }).catch(() => null));
+        break;
+      }
+      const n = Math.min(second, total - k), first = k;
+      await jump(Array.from({ length: n }, (_, i) => from + (first + i) * step));
+      k += n;
     }
     await turn;
     await check();
