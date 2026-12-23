@@ -79,10 +79,16 @@ export function drawMomentPhoto(canvas, side, id, { off = new Set(), box, color 
   const f = side.frames[i], hip = [(f[11][0] + f[12][0]) / 2, (f[11][1] + f[12][1]) / 2];
   // A little more room than a drawing gets: the racquet belongs in the picture.
   const top = box.top + 0.35, bottom = box.bottom - 0.1;
-  const k = Math.min(H / (top - bottom), W / (2 * (box.wide + 0.45))), y0 = H + bottom * k;
+  const img = side.images?.[i];
+  let k = Math.min(H / (top - bottom), W / (2 * Math.max(2.2, box.wide + 0.3)));
+  // Close enough that the video fills the picture, without cutting the player.
+  if (img) {
+    const above = (hip[1] / an.torso) - bottom; // from the top of the video to the bottom of the picture
+    k = Math.min(Math.max(k, H / Math.max(0.1, above)), H / (top - bottom), W / (2 * box.wide));
+  }
+  const y0 = H + bottom * k;
   const px = k / an.torso, m = side.flip ? -1 : 1;
   const tf = (p) => [W / 2 + m * (p[0] - hip[0]) * px, y0 + (p[1] - hip[1]) * px];
-  const img = side.images?.[i];
   const feet = Math.max(...side.frames.map((q) => Math.max(q[15][1], q[16][1])));
   courtBackdrop(ctx, W, H, img ? H : tf([0, feet])[1]);
   let shown = false;

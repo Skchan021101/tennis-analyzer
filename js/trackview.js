@@ -8,8 +8,8 @@ import { SwingTrace, drawFigure, drawRibbon, drawRing, BALL } from './swingdraw.
 import { videoSupported, pickMime } from './coachvideo.js';
 
 const W = 1080, CALL = 300, STRIP = 236, PAD = 48;
-const DEEP = '#0a2350';
-const CALLS = { none: ['#1a62a6', '#0f3f7a'], good: ['#1c7f4a', '#11593a'], work: ['#c4481f', '#93300f'] };
+const DEEP = '#0a1440';
+const CALLS = { none: ['#1672c4', '#1b2f86'], good: ['#1c7f4a', '#11593a'], work: ['#c4481f', '#93300f'] };
 const shade = (ctx, y, h, [a, b]) => { const g = ctx.createLinearGradient(0, y, W * 0.35, y + h); g.addColorStop(0, a); g.addColorStop(1, b); return g; };
 const BAR = { good: '#5fc992', work: '#ff9d78', none: '#7fa6c6' };
 const FONT = '"Barlow", system-ui, sans-serif', COND = '"Barlow Condensed", "Arial Narrow", sans-serif';
@@ -135,7 +135,7 @@ export class TrackView {
   // speed), ticks for other hits that were heard, and where the video is.
   strip(t, events) {
     const { ctx } = this, y = this.videoH + CALL, base = y + 150;
-    ctx.fillStyle = shade(ctx, y, STRIP, ['#0d3a6b', DEEP]); ctx.fillRect(0, y, W, STRIP);
+    ctx.fillStyle = shade(ctx, y, STRIP, ['#14296f', DEEP]); ctx.fillRect(0, y, W, STRIP);
     const px = (s) => PAD + (s / Math.max(0.1, this.duration)) * (W - 2 * PAD);
     const strokes = events.filter((e) => e.kind === 'stroke');
     const top = Math.max(1, ...strokes.map((e) => e.speed || 0));

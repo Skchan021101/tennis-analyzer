@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import * as A from '../js/analysis.js';
-import { planWindows, strokeSpan, confirmStrokes, secondsLeft, fmtLeft, framePicker, sourceStep, missingTimes, playPays, measureGuess, jobShare, SCAN, MEASURE_FPS, MATCH_TOLERANCE } from '../js/longclip.js';
+import { planWindows, strokeSpan, confirmStrokes, secondsLeft, paceMeter, fmtLeft, framePicker, sourceStep, missingTimes, playPays, measureGuess, jobShare, SCAN, MEASURE_FPS, MATCH_TOLERANCE } from '../js/longclip.js';
 import { SHOTS } from '../js/shots.js';
 
 const lib = JSON.parse(fs.readFileSync(new URL('../library/starter.json', import.meta.url)));
@@ -183,4 +183,14 @@ test('the time left covers both steps and the bar never goes back', () => {
   near(jobShare(10, 30), 0.25);
   near(jobShare(10, 90, 0.3), 0.3);
   assert.equal(jobShare(10, null, 0.3), 0.3);
+});
+
+test('the time left follows the pace of the last few seconds, not a slow start', () => {
+  const left = paceMeter(8);
+  assert.equal(left(10, 1, 400), null, 'one frame says nothing about the pace');
+  let last;
+  for (let i = 2; i <= 200; i++) last = left(10 + i * 0.1, i, 400);
+  assert.ok(Math.abs(last - 20) < 0.5, `200 frames at 0.1 s: ${last}`);
+  for (let i = 201; i <= 240; i++) last = left(30 + (i - 200) * 0.5, i, 400);
+  assert.ok(Math.abs(last - 80) < 2, `slower now, 160 frames at 0.5 s: ${last}`);
 });

@@ -15,7 +15,7 @@ const HOLD = 5, FADE = 0.6; // seconds a finished swing stays, and fades for
 // ground: how far down the picture the court line is (its height for none).
 export function courtBackdrop(ctx, W, H, ground = H) {
   const sky = ctx.createLinearGradient(0, 0, 0, Math.max(1, ground));
-  sky.addColorStop(0, '#0b2857'); sky.addColorStop(0.6, '#14539b'); sky.addColorStop(1, '#1f7ab8');
+  sky.addColorStop(0, '#121d5c'); sky.addColorStop(0.55, '#1450a6'); sky.addColorStop(1, '#1b8fd0');
   ctx.fillStyle = sky; ctx.fillRect(0, 0, W, H);
   const lamp = ctx.createRadialGradient(W * 0.5, ground * 0.55, 0, W * 0.5, ground * 0.55, Math.max(W, ground) * 0.7);
   lamp.addColorStop(0, 'rgba(134,205,255,0.34)'); lamp.addColorStop(1, 'rgba(134,205,255,0)');
@@ -83,6 +83,12 @@ export function smoothPath(pts, steps = 5) {
 }
 
 // u: the drawing unit, about 1/200 of the picture's long side.
+const SPEED = [[34, 211, 238], [110, 231, 150], [223, 240, 58]];
+export function speedColor(v) {
+  const x = Math.max(0, Math.min(1, v)) * 2, i = Math.min(1, Math.floor(x)), f = x - i;
+  return `rgb(${SPEED[i].map((a, k) => Math.round(a + (SPEED[i + 1][k] - a) * f)).join(',')})`;
+}
+
 export function drawRibbon(ctx, trace, u) {
   const path = smoothPath(trace.pts), n = path.length;
   if (n < 3 || trace.alpha <= 0) return;
@@ -102,7 +108,17 @@ export function drawRibbon(ctx, trace, u) {
   right.reverse().forEach((p) => ctx.lineTo(...p));
   ctx.closePath();
   ctx.strokeStyle = SHADE; ctx.lineWidth = u * 1.2; ctx.stroke();
-  ctx.fillStyle = BALL; ctx.fill('nonzero');
+  // Aqua while the hand is slow, ball yellow at its fastest. Each piece
+  // overlaps the next a little, so no gaps show between them.
+  right.reverse();
+  for (let i = 0; i < n - 1; i++) {
+    const j = Math.min(n - 1, i + 2);
+    ctx.beginPath();
+    ctx.moveTo(...left[i]); ctx.lineTo(...left[i + 1]); ctx.lineTo(...left[j]);
+    ctx.lineTo(...right[j]); ctx.lineTo(...right[i + 1]); ctx.lineTo(...right[i]);
+    ctx.closePath();
+    ctx.fillStyle = speedColor(path[i].v); ctx.fill();
+  }
   if (trace.at != null) {
     const c = path.reduce((m, p) => (Math.abs(p.t - trace.at) < Math.abs(m.t - trace.at) ? p : m));
     ctx.beginPath(); ctx.arc(c.x, c.y, u * 4.4, 0, 2 * Math.PI);

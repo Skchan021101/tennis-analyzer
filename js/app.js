@@ -15,7 +15,7 @@ import { drawMoment, drawMomentPhoto, reach } from './moments.js';
 import { SwingTrace, drawFigure, drawRibbon, drawRing, BALL, courtBackdrop } from './swingdraw.js';
 import { TrackView, poseTrack, recordTrack } from './trackview.js';
 import { SwingTracker, liveStats, framing } from './tracker.js';
-import { LONG_CLIP, MAX_CLIP, SCAN, SCAN_RATE, MEASURE_FPS, strokeSpan, planWindows, confirmStrokes, secondsLeft, fmtLeft, measureGuess, jobShare } from './longclip.js';
+import { LONG_CLIP, MAX_CLIP, SCAN, SCAN_RATE, MEASURE_FPS, strokeSpan, planWindows, confirmStrokes, secondsLeft, paceMeter, fmtLeft, measureGuess, jobShare } from './longclip.js';
 
 const APP_VERSION = 'Version 14';
 const $ = (id) => document.getElementById(id);
@@ -800,6 +800,7 @@ async function trackLongClip(video, timeScale, opts, signal) {
     const windows = planWindows(spans, { duration: len });
     return { hits: spans.map((x) => x.t), windows, total: windows.reduce((t, w) => t + Math.max(1, Math.floor((w.end - w.start) * MEASURE_FPS)), 0) };
   };
+  const pace = paceMeter();
   let soFar = { frames: 0, share: 0 }, looked = performance.now();
   const scan = await processClip(video, fast, {
     fps: SCAN.fps, timeScale, signal, playRate: SCAN_RATE,
@@ -808,7 +809,7 @@ async function trackLongClip(video, timeScale, opts, signal) {
         soFar = { frames: plan(partial().seq).total, share: i / n };
         looked = performance.now();
       }
-      const scanLeft = secondsLeft(since(begun), i, n);
+      const scanLeft = pace(since(begun), i, n);
       show(`Step 1 of 2 · finding the strokes: ${fmtClock(Math.min(len, (i / n) * len))} of ${fmtClock(len)}`, scanLeft == null ? null : scanLeft + measureGuess({ ...soFar, len, perFrame }));
     },
   });

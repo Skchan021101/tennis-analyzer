@@ -154,6 +154,20 @@ export function secondsLeft(elapsed, done, total) {
   return Math.max(0, (elapsed / done) * (total - done));
 }
 
+// The same from the pace of the last few seconds, for work whose pace changes:
+// the first frames are slow while the model warms up, and a clip can switch
+// from being jumped through to being played.
+export function paceMeter(span = 8) {
+  const marks = [];
+  return (elapsed, done, total) => {
+    marks.push([elapsed, done]);
+    while (marks.length > 2 && elapsed - marks[1][0] >= span) marks.shift();
+    const [t, d] = marks[0];
+    if (!(total > 0) || elapsed - t < 2 || done <= d || done / total < 0.03) return null;
+    return Math.max(0, ((elapsed - t) / (done - d)) * (total - done));
+  };
+}
+
 export function fmtLeft(s) {
   if (s == null) return 'working out the time left…';
   if (s < 45) return 'less than a minute left';
