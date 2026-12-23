@@ -393,6 +393,10 @@ function swingDirection(frames, wri, contact) {
 // the hip line (hitting hip minus other hip) and the shot give the direction.
 export const SWING_WINDOW = 0.4; // seconds either side of contact
 const SWING_CLEAR = 0.4; // sideways travel, in torso lengths, that decides on its own
+// A serve or overhead loops behind the head before it goes up, so its sideways
+// travel around contact is small and shifts with the exact contact frame: the
+// hip line decides unless the travel is well clear.
+const SWING_CLEAR_OVERHEAD = 0.6;
 const HIP_CLEAR = 0.05; // hip-line width, in torso lengths, that shows which side is which
 const BACKHAND_SIDE = new Set(['backhand1', 'backhand2', 'slice', 'bhVolley']);
 
@@ -413,7 +417,8 @@ export function swingAcross(frames, { hand = 'R', shot = 'forehand', contact, fp
   const hips = median(frames.map((f) => (f[ix.hitHip][0] - f[ix.offHip][0]) / t));
   const prior = Math.abs(hips) >= HIP_CLEAR ? Math.sign(hips) * (BACKHAND_SIDE.has(shot) ? 1 : -1) : 0;
   let dir;
-  if (Math.abs(travel) >= SWING_CLEAR || !prior) dir = travel < 0 ? -1 : 1;
+  const clear = shotConfig(shot).prep === 'trophy' ? SWING_CLEAR_OVERHEAD : SWING_CLEAR;
+  if (Math.abs(travel) >= clear || !prior) dir = travel < 0 ? -1 : 1;
   else dir = prior;
   return { dir, travel, prior };
 }
@@ -434,6 +439,8 @@ export function strokeDirection(frames, { hand = 'R', shot = 'forehand', view = 
 // towards or away from the camera there is no clear furthest point.
 export const TAKEBACK_WINDOW = 1.0; // seconds before contact
 export const MIN_FORWARD_SWING = 0.1; // seconds; a take-back ending closer to contact is a misreading
+// From behind or in front, show the take-back at least this long before contact.
+const SHORTEST_SHOWN = 0.25; // seconds; pros take 0.2-0.5 for the forward swing
 export const TAKEBACK_REACH = 1.0; // torso lengths the hand must travel for the fallback to apply
 function takebackFromContact(canon, conf, contact, fps) {
   const at = canon[contact][C.hitWri];
@@ -502,6 +509,7 @@ export function analyzeStroke(stroke, { shot, hand = 'R', timeScale = 1, view = 
   // End of preparation.
   let prep = 0;
   let prepUnclear = false; // take-back end can't be told from this angle
+  let forward = null; // measured forward swing, in frames, when it isn't contact - prep
   if (cfg.prep === 'trophy') {
     // Trophy position: the tossing (or pointing) hand at its highest before
     // the swing; visible from any angle. Deepest knee bend as a fallback.
@@ -535,8 +543,20 @@ export function analyzeStroke(stroke, { shot, hand = 'R', timeScale = 1, view = 
       // Otherwise the take-back went mostly towards or away from the camera,
       // so its end isn't visible: don't report a forward swing time.
       else prepUnclear = true;
+    } else if (view === 'side' && contact - prep <= Math.round(MIN_FORWARD_SWING * fps)) {
+      const far = takebackFromContact(canon, conf, contact, fps);
+      if (far.reach >= TAKEBACK_REACH && contact - far.prep > Math.round(MIN_FORWARD_SWING * fps)) prep = far.prep;
+    }
+    // Still show and compare the body before the swing, not a frame or two
+    // before the hit. A limit (rather than a switch to some other moment) so
+    // the picture doesn't jump when contact moves by a frame.
+    if (view === 'behind' || view === 'front') {
+      const shown = Math.max(0, Math.min(prep, contact - Math.round(SHORTEST_SHOWN * fps)));
+      if (shown !== prep) { forward = contact - prep; prep = shown; }
     }
   }
+  // Moments the coach has set by hand win over the detected ones.
+  if (stroke.marks?.prep != null) { prep = stroke.marks.prep; prepUnclear = false; forward = null; }
   prep = clamp(prep, 0, contact - 1);
 
   // Finish: hand slows to a quarter of its peak after contact.
@@ -544,6 +564,7 @@ export function analyzeStroke(stroke, { shot, hand = 'R', timeScale = 1, view = 
   let finish = n - 1;
   const minFinish = contact + Math.max(2, Math.round(0.12 * fps));
   for (let i = minFinish; i < n; i++) if (v[i] < 0.25 * vPeak) { finish = i; break; }
+  if (stroke.marks?.finish != null) finish = stroke.marks.finish;
   finish = clamp(finish, contact + 1, n - 1);
 
   const events = { start: 0, prep, contact, finish, end: n - 1 };
@@ -576,14 +597,14 @@ export function analyzeStroke(stroke, { shot, hand = 'R', timeScale = 1, view = 
     shoulderTurn: maxW > 0 ? (100 * (maxW - minW)) / maxW : NaN,
     trunkTilt: trunk(pc),
     stance: seen(contact, ['hitAnk', 'offAnk']) ? within(dist(pc[C.hitAnk], pc[C.offAnk]), 0, 4) : NaN,
-    swingTime: armHidden || prepUnclear ? NaN : (contact - prep) / fps / timeScale,
+    swingTime: armHidden || prepUnclear ? NaN : (forward ?? contact - prep) / fps / timeScale,
     wristSpeed: armHidden ? NaN : vPeak * timeScale,
     tossArm: seen(prep, ['offWri']) ? within(canon[prep][C.offWri][1], -2, 3.6) : NaN,
   };
   for (const k of Object.keys(metrics)) if (!Number.isFinite(metrics[k])) metrics[k] = null;
   for (const k of VIEW_UNRELIABLE[view] || []) metrics[k] = null;
 
-  return { shot, view, hand: h, handSwapped: h !== hand, dir, torso, fps, timeScale, events, canon, conf, metrics, n, legsHidden, armHidden };
+  return { shot, view, hand: h, handSwapped: h !== hand, dir, torso, fps, timeScale, events, canon, conf, metrics, n, legsHidden, armHidden, prepUnclear };
 }
 
 // ---------- alignment & comparison ----------
@@ -627,54 +648,17 @@ export function poseAt(analysis, idx) {
   return c[i0].map((p, j) => [p[0] + (c[i1][j][0] - p[0]) * f, p[1] + (c[i1][j][1] - p[1]) * f]);
 }
 
-const JOINT_W = {
-  hitSho: 1, hitElb: 1.5, hitWri: 2, offSho: 0.8, offElb: 0.7, offWri: 0.7,
-  hitHip: 0.5, offHip: 0.5, hitKnee: 1, offKnee: 1, hitAnk: 0.7, offAnk: 0.7,
-};
-// Average distance between matching joints, in torso lengths. Joints that
-// weren't clearly seen in either stroke (ca / cb confidences) are left out.
-export function poseDistance(pa, pb, ca = null, cb = null) {
-  let s = 0, ws = 0;
-  for (const [name, w] of Object.entries(JOINT_W)) {
-    const j = C[name];
-    if ((ca && ca[j] < SEEN) || (cb && cb[j] < SEEN)) continue;
-    s += w * dist(pa[j], pb[j]);
-    ws += w;
-  }
-  return ws ? s / ws : NaN;
-}
-
-const confAt = (analysis, idx) => (analysis.conf ? analysis.conf[clamp(Math.round(idx), 0, analysis.conf.length - 1)] : null);
-
-export const scoreFromDistance = (d) => Math.round(clamp(100 - d * 120, 0, 100));
-
-export const PHASES = [
-  { key: 'prep', from: 0, to: 0.45 },
-  { key: 'contact', from: 0.55, to: 0.8 },
-  { key: 'finish', from: 0.8, to: 1 },
-];
-
-export function compareStrokes(student, ref, samples = 60) {
-  const aS = anchors(student.events), aR = anchors(ref.events);
-  const dists = [];
-  for (let k = 0; k < samples; k++) {
-    const u = k / (samples - 1);
-    const iS = indexFromU(aS, u), iR = indexFromU(aR, u);
-    const d = poseDistance(poseAt(student, iS), poseAt(ref, iR), confAt(student, iS), confAt(ref, iR));
-    if (Number.isFinite(d)) dists.push({ u, d });
-  }
-  const mean = (arr) => (arr.length ? arr.reduce((s, x) => s + x.d, 0) / arr.length : NaN);
-  const meanD = mean(dists);
-  const phases = {};
-  for (const ph of PHASES) {
-    const v = mean(dists.filter((x) => x.u >= ph.from && x.u <= ph.to));
-    phases[ph.key] = Number.isFinite(v) ? scoreFromDistance(v) : null;
-  }
-  return { score: Number.isFinite(meanD) ? scoreFromDistance(meanD) : null, meanDistance: meanD, phases, curve: dists };
-}
-
 // ---------- checkpoint evaluation & coaching tips ----------
-export function evaluate(studentMetrics, refMetrics, shotId, refName = 'the pro', view = 'side') {
+// How much a checkpoint matters when choosing what to work on: the contact
+// point and the body before speed and timing, which follow from them.
+const IMPORTANCE = { contactFront: 1.3, contactHeight: 1.2, contactElbow: 1.2, loadKnee: 1.1, swingTime: 0.5, wristSpeed: 0.5 };
+
+// range: how skilled players do this shot from this angle (js/proranges.js).
+// Pros differ from each other, so with a range a checkpoint is only off when it
+// is outside what they do (stretched to include the reference on screen).
+// pinned: compare with that one reference instead; the range then only says
+// how much difference is normal.
+export function evaluate(studentMetrics, refMetrics, shotId, refName = 'the pro', view = 'side', { range = null, pinned = false } = {}) {
   const cfg = SHOT_BY_ID[shotId];
   const rows = [];
   const skip = new Set(VIEW_UNRELIABLE[view] || []);
@@ -682,8 +666,13 @@ export function evaluate(studentMetrics, refMetrics, shotId, refName = 'the pro'
     if (skip.has(key)) continue; // can't be measured from this camera angle
     const m = METRICS[key];
     const s = studentMetrics[key];
-    let target = null, targetText = '–', source = null;
-    if (refMetrics && refMetrics[key] != null) {
+    let target = null, targetText = '–', source = null, lo = null, hi = null;
+    const usual = range?.metrics?.[key];
+    if (usual && !(pinned && refMetrics?.[key] != null)) {
+      lo = usual[0]; hi = usual[1];
+      if (refMetrics?.[key] != null) { lo = Math.min(lo, refMetrics[key]); hi = Math.max(hi, refMetrics[key]); }
+      target = (lo + hi) / 2; targetText = `${formatMetric(key, lo)} – ${formatMetric(key, hi)}`; source = 'pros';
+    } else if (refMetrics && refMetrics[key] != null) {
       target = refMetrics[key]; targetText = formatMetric(key, target); source = 'ref';
     } else if (guide) {
       target = (guide[0] + guide[1]) / 2;
@@ -692,37 +681,44 @@ export function evaluate(studentMetrics, refMetrics, shotId, refName = 'the pro'
     }
     let status = 'none', severity = 0, direction = null;
     if (s != null && target != null) {
-      const tol = m.tolRel ? Math.abs(target) * m.tolRel : m.tol;
+      let tol = m.tolRel ? Math.abs(target) * m.tolRel : m.tol;
+      if (source === 'ref' && usual) tol = Math.max(tol, (usual[1] - usual[0]) / 3);
       let off;
       if (source === 'guide') off = s < guide[0] ? s - guide[0] : s > guide[1] ? s - guide[1] : 0;
+      else if (source === 'pros') off = s < lo ? s - lo : s > hi ? s - hi : 0;
       else off = s - target;
+      if (source === 'pros' && key === 'wristSpeed' && off > 0) off = 0; // faster than the pros is no fault
       severity = Math.abs(off) / tol;
       direction = off > 0 ? 'hi' : off < 0 ? 'lo' : null;
-      status = severity <= 1 ? 'good' : severity <= 2 ? 'close' : 'work';
+      // Just outside the pros' range is within what the camera can tell.
+      status = source === 'pros' ? (severity <= 0.5 ? 'good' : severity <= 1.25 ? 'close' : 'work')
+        : severity <= 1 ? 'good' : severity <= 2 ? 'close' : 'work';
       if (source === 'guide' && off === 0) severity = 0;
     }
-    rows.push({ key, label: m.label, short: m.short, help: m.help, student: s, studentText: formatMetric(key, s), target, targetText, source, status, severity, direction });
+    rows.push({ key, label: m.label, short: m.short, help: m.help, student: s, studentText: formatMetric(key, s), target, targetText, source, status, severity, direction, weight: IMPORTANCE[key] || 1 });
   }
 
   const tips = rows
-    .filter((r) => r.status !== 'good' && r.status !== 'none' && r.direction)
-    .sort((a, b) => b.severity - a.severity)
+    .filter((r) => (r.status === 'work' || (r.status === 'close' && r.source !== 'pros')) && r.direction)
+    .sort((a, b) => b.severity * b.weight - a.severity * a.weight)
     .slice(0, 3)
     .map((r) => {
-      const ref = r.source === 'ref' ? refName : 'the guide range';
-      const t = r.source === 'ref' ? r.targetText : r.targetText;
+      const ref = r.source === 'ref' ? refName : r.source === 'pros' ? 'the pros' : 'the guide range';
+      const t = r.targetText;
       const text = metricCopy(r.key, shotId, r.direction)
         .replaceAll('{s}', r.studentText).replaceAll('{t}', t).replaceAll('{ref}', ref);
-      return { key: r.key, status: r.status, text };
+      // The advice without its measurements, for reading at a glance.
+      const plain = metricCopy(r.key, shotId, r.direction).replace(/\s*\([^()]*\{s\}[^()]*\)/g, '').replaceAll('{ref}', ref);
+      return { key: r.key, status: r.status, direction: r.direction, text, plain };
     });
   // What's working: the checkpoints closest to the target, so a student hears
   // what to keep as well as what to fix. Checks against a reference come
   // before guide ranges.
   const strengths = rows
     .filter((r) => r.status === 'good')
-    .sort((a, b) => (a.source === 'ref' ? 0 : 1) - (b.source === 'ref' ? 0 : 1) || a.severity - b.severity)
+    .sort((a, b) => (a.source === 'guide' ? 1 : 0) - (b.source === 'guide' ? 1 : 0) || a.severity - b.severity || b.weight - a.weight)
     .slice(0, 2)
-    .map((r) => ({ key: r.key, text: `${r.label}: ${r.studentText}, on target (${r.source === 'ref' ? refName : 'guide range'}: ${r.targetText}).` }));
+    .map((r) => ({ key: r.key, text: `${r.label}: ${r.studentText}, on target (${r.source === 'ref' ? refName : r.source === 'pros' ? 'the pros' : 'guide range'}: ${r.targetText}).`, plain: r.source === 'pros' ? 'Within what the pros do.' : `Like ${r.source === 'ref' ? refName : 'the guide range'}.` }));
   return { rows, tips, strengths, onTarget: rows.filter((r) => r.status === 'good').length, rated: rows.filter((r) => r.status !== 'none').length };
 }
 
@@ -809,7 +805,8 @@ export function recut(full, shot) {
   const cfg = shotConfig(shot);
   const a = Math.max(0, full.contact - Math.round(cfg.pre * full.fps));
   const b = Math.min(full.frames.length - 1, full.contact + Math.round(cfg.post * full.fps));
-  return { range: [a, b], stroke: { ...full, frames: full.frames.slice(a, b + 1), contact: full.contact - a, offset: (full.offset || 0) + a, t0: (full.t0 || 0) + a / full.fps } };
+  const marks = full.marks && Object.fromEntries(Object.entries(full.marks).map(([k, i]) => [k, i - a]));
+  return { range: [a, b], stroke: { ...full, marks, frames: full.frames.slice(a, b + 1), contact: full.contact - a, offset: (full.offset || 0) + a, t0: (full.t0 || 0) + a / full.fps } };
 }
 
 // ---------- features for the learned shot recogniser ----------

@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import * as A from '../js/analysis.js';
+import { compareShape } from '../js/compare.js';
 import { parseKeypointCsv, playerFromPath, refFromKeypointCsv, averageClips, refsFromKeypointFiles } from '../js/prokeypoints.js';
 
 // Build a CSV in the antoinekeller/tennis_shot_recognition layout from a
@@ -39,7 +40,7 @@ test('a pro forehand CSV becomes a named, private, skeleton-only clip', () => {
   assert.equal(clip.frames[0].length, 17);
   assert.equal(clip.frames[0][1][2], 0, 'eyes are not in the file');
   assert.ok(clip.contact > 0 && clip.contact < clip.frames.length - 1);
-  assert.equal(A.compareStrokes(an(clip), an(clip)).score, 100);
+  assert.equal(compareShape(an(clip), { ref: an(clip) }).score, 100);
 });
 
 test('backhands follow the player: one-handed for Federer, two-handed and left-handed for Nadal', () => {
@@ -80,7 +81,7 @@ test('files without the expected columns are rejected', () => {
   assert.throws(() => parseKeypointCsv('a,b\n1,2'), /Missing/);
 });
 
-test('clips of one player and shot are averaged into one reference that matches them better than a single clip does', () => {
+test('clips of one player and shot are averaged into one reference', () => {
   const files = Array.from({ length: 12 }, (_, i) => ({
     text: toCsv(fh, 'forehand', { shift: (i % 5) - 2, jitter: 0.012, seed: i + 1 }),
     path: `dataset/federer/shots/forehand_${String(i + 1).padStart(3, '0')}.csv`,
@@ -95,16 +96,30 @@ test('clips of one player and shot are averaged into one reference that matches 
   assert.equal(avg.clipCount, 12);
   assert.equal(avg.private, true);
   assert.equal(skipped.get('Not a stroke (neutral)'), 1);
-  // Against fresh noisy clips the average scores at least as well as one clip.
+  // The app reads the same swing direction for the average as for its clips.
   const clips = refsFromKeypointFiles(files, { clips: true }).refs.filter((r) => !r.clipCount);
   assert.equal(clips.length, 12);
-  const test = Array.from({ length: 6 }, (_, i) => refFromKeypointCsv(toCsv(fh, 'forehand', { jitter: 0.012, seed: 100 + i }), `dataset/federer/shots/forehand_9${i}.csv`).clip);
-  const mean = (a) => a.reduce((s, x) => s + x, 0) / a.length;
-  const vsAvg = mean(test.map((t) => A.compareStrokes(an(t), an(avg)).score));
-  const vsClip = mean(test.map((t) => A.compareStrokes(an(t), an(clips[0])).score));
-  assert.ok(vsAvg >= vsClip, `average ${vsAvg} vs single clip ${vsClip}`);
-  // The app reads the same swing direction for the average as for its clips.
   assert.equal(an(avg).dir, an(clips[0]).dir);
+});
+
+test('an average matches fresh clips of the same stroke at least as well as a single clip does', () => {
+  // Over every right-handed starter forehand: one stroke alone is down to luck.
+  const mean = (a) => a.reduce((sum, x) => sum + x, 0) / a.length;
+  const vsAvg = [], vsClip = [];
+  for (const ref of starter.refs.filter((r) => r.shot === 'forehand' && r.hand === 'R')) {
+    const files = Array.from({ length: 12 }, (_, i) => ({
+      text: toCsv(ref, 'forehand', { shift: (i % 5) - 2, jitter: 0.012, seed: i + 1 }),
+      path: `dataset/federer/shots/forehand_${String(i + 1).padStart(3, '0')}.csv`,
+    }));
+    const avg = refsFromKeypointFiles(files).refs[0];
+    const clips = refsFromKeypointFiles(files, { clips: true }).refs.filter((r) => !r.clipCount);
+    const fresh = Array.from({ length: 6 }, (_, i) => an(refFromKeypointCsv(toCsv(ref, 'forehand', { jitter: 0.012, seed: 100 + i }), `dataset/federer/shots/forehand_9${i}.csv`).clip));
+    const score = (r) => mean(fresh.map((t) => compareShape(t, { ref: an(r) }).score));
+    vsAvg.push(score(avg));
+    vsClip.push(mean(clips.map(score)));
+  }
+  assert.ok(vsAvg.length >= 10);
+  assert.ok(mean(vsAvg) >= mean(vsClip), `average ${mean(vsAvg)} vs single clips ${mean(vsClip)}`);
 });
 
 test('an average keeps the hand speed and swing time of its clips, not of its smoothed skeleton', () => {

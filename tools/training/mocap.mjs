@@ -49,17 +49,13 @@ for (const { file, hp, lab, m } of loaded) {
   const chosen = [];
   for (const p of peaks) if (chosen.every((q) => Math.abs(p - q) > 1.2 * m.fps)) chosen.push(p);
   chosen.sort((a, b) => a - b);
-  // Net direction: the way the chest faces at contact (players turn square
-  // to the net through the hit), averaged over the strokes in the file.
-  let dir = [0, 0];
-  for (const p of chosen) {
-    const r = sub(F[p][6], F[p][5]); // left -> right shoulder
-    const c = [-r[2], r[0]]; // horizontal normal: cross(up, r) in (x, z)
-    const l = Math.hypot(...c) || 1;
-    dir = [dir[0] + c[0] / l, dir[1] + c[1] / l];
-  }
-  const dl = Math.hypot(...dir) || 1;
-  const fwd = [dir[0] / dl, 0, dir[1] / dl];
+  // Net direction. Everyone in this set hits towards the same end of the lab:
+  // at contact the hand moves along about 104° (x towards z) on forehands,
+  // 106° on overheads and 117° on serves, and forehand and backhand volleys
+  // cross it evenly from either side (67° and 144°). The chest can't be used:
+  // on a backhand it faces the side fence, not the net.
+  const NET = (105 * Math.PI) / 180;
+  const fwd = [Math.cos(NET), 0, Math.sin(NET)];
   for (const view of ['side', 'behind', 'front']) {
     const P = project(F, fwd, m.up, view);
     const samples = P.map((kps, i) => ({ t: i * dt, kps }));
@@ -75,7 +71,7 @@ for (const { file, hp, lab, m } of loaded) {
       }
       out.write(JSON.stringify({
         source: 'mocap', file: `${file}#${k + 1}`, name: `${player}_${label}_${k + 1}`, player, hp: hp === '1', view, hand, label,
-        w: 640, h: 480, fps: m.fps, samples: samples.slice(a, b + 1).map((s) => ({ t: s.t - samples[a].t, kps: s.kps.map((q) => q.map((x) => +x.toFixed(1))) })),
+        w: 640, h: 480, fps: m.fps, hit: +((p - a) * dt).toFixed(4), samples: samples.slice(a, b + 1).map((s) => ({ t: s.t - samples[a].t, kps: s.kps.map((q) => q.map((x) => +x.toFixed(1))) })),
       }) + '\n');
       total++;
     });

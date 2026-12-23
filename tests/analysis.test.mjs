@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import * as A from '../js/analysis.js';
 import { makeDemoSamples, DEMO_SIZE } from '../js/demo.js';
 import { SHOTS } from '../js/shots.js';
+import { compareShape } from '../js/compare.js';
 
 const analyzeDemo = (kind, opts = {}) => {
   const seq = A.buildSequence(makeDemoSamples(kind), { fps: 30, ...DEMO_SIZE });
@@ -30,14 +31,15 @@ test('events are ordered and metrics are plausible', () => {
 
 test('a stroke compared with itself scores 100', () => {
   const { an } = analyzeDemo('pro');
-  const cmp = A.compareStrokes(an, an);
+  const cmp = compareShape(an, { ref: an });
   assert.equal(cmp.score, 100);
   assert.deepEqual(cmp.phases, { prep: 100, contact: 100, finish: 100 });
+  assert.deepEqual(cmp.diffs, []);
 });
 
 test('the demo student scores lower and gets coaching tips', () => {
   const pro = analyzeDemo('pro').an, stu = analyzeDemo('student').an;
-  const cmp = A.compareStrokes(stu, pro);
+  const cmp = compareShape(stu, { ref: pro });
   assert.ok(cmp.score < 85 && cmp.score > 30, `score ${cmp.score}`);
   const ev = A.evaluate(stu.metrics, pro.metrics, 'forehand', 'Demo pro');
   assert.ok(ev.tips.length >= 1 && ev.tips.length <= 3);
@@ -52,7 +54,7 @@ test('mirrored footage (other side of the court) gives the same comparison', () 
   const an = A.analyzeStroke(A.cutStroke(seq, c[0], 'forehand'), { shot: 'forehand', hand: 'R' });
   assert.equal(an.dir, -1);
   const ref = analyzeDemo('pro').an;
-  assert.ok(A.compareStrokes(an, ref).score >= 98);
+  assert.ok(compareShape(an, { ref }).score >= 98);
   assert.ok(Math.abs(an.metrics.contactFront - ref.metrics.contactFront) < 0.01);
 });
 

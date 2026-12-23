@@ -73,7 +73,10 @@ test('starter strokes from behind and in front keep their take-back', () => {
     const an = A.analyzeStroke({ frames: r.frames, fps: r.fps, contact: r.contact }, r);
     let best = Infinity, expect = 0;
     for (let i = 0; i < an.events.contact; i++) if (an.canon[i][A.C.hitWri][0] < best) { best = an.canon[i][A.C.hitWri][0]; expect = i; }
-    assert.equal(an.events.prep, Math.min(expect, an.events.contact - 1), r.id);
+    // A take-back read right next to the hit is moved to the shortest forward
+    // swing there is, so the picture never shows contact twice.
+    assert.equal(an.events.prep, Math.min(expect, an.events.contact - Math.round(0.25 * r.fps)), r.id);
+    assert.equal(!!an.prepUnclear, an.events.contact - expect <= Math.round(A.MIN_FORWARD_SWING * r.fps), r.id);
   }
 });
 
@@ -83,8 +86,7 @@ test('from behind or in front, an unclear take-back leaves forward swing time ou
   let hidden = 0;
   for (const r of refs) {
     const an = A.analyzeStroke({ frames: r.frames, fps: r.fps, contact: r.contact }, r);
-    const gap = an.events.contact - an.events.prep;
-    if (gap <= Math.round(A.MIN_FORWARD_SWING * r.fps)) { assert.equal(an.metrics.swingTime, null, r.id); hidden++; }
+    if (an.prepUnclear) { assert.equal(an.metrics.swingTime, null, r.id); hidden++; }
     else assert.ok(an.metrics.swingTime > A.MIN_FORWARD_SWING, r.id);
   }
   assert.ok(hidden > 0);

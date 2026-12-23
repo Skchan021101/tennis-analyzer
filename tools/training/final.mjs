@@ -4,8 +4,11 @@ import { fitMLP, predictMLP } from './mlp.mjs';
 import * as A from '../../js/analysis.js';
 import { loadClips } from './features.mjs';
 const { CLASSES, rows } = JSON.parse(fs.readFileSync('rows.json', 'utf8'));
-const views = ['side', 'behind', 'front'];
-const models = {}, report = {};
+// VIEWS=side,behind retrains only those and keeps the other models as they are
+// (the front one needs the THETIS videos, which take hours to track).
+const views = (process.env.VIEWS || 'side,behind,front').split(',');
+const old = views.length < 3 ? await import('../../js/shotmodel.js') : { SHOT_MODELS: {}, SHOT_MODEL_REPORT: {} };
+const models = { ...old.SHOT_MODELS }, report = { ...old.SHOT_MODEL_REPORT };
 for (const view of views) {
   const data = rows.filter((r) => r.view === view);
   const players = [...new Set(data.map((r) => r.player))].sort();

@@ -34,7 +34,15 @@ export function strokeOf(clip, hand = 'R', view = clip.view || 'side') {
   let relaxed = false;
   if (!contacts.length) { contacts = A.detectStrokes(seq, { hand, shot: 'auto', view, sensitivity: 2.5, relative: 0.3 }); relaxed = true; }
   if (!contacts.length) return null;
-  const contact = A.strongestStroke(seq, contacts, hand);
+  // A clip cut around a known hit (Tennis-MoCap) can hold part of the stroke
+  // before or after it, and that one may look faster on screen: take the
+  // detected stroke at the hit, or none.
+  let contact;
+  if (clip.hit != null) {
+    const at = clip.hit * seq.fps;
+    contact = contacts.reduce((b, c) => (b == null || Math.abs(c - at) < Math.abs(b - at) ? c : b), null);
+    if (Math.abs(contact - at) > 0.15 * seq.fps) return null;
+  } else contact = A.strongestStroke(seq, contacts, hand);
   return { seq, full: A.cutStroke(seq, contact, 'auto'), relaxed, nDetected: contacts.length };
 }
 

@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import * as A from '../js/analysis.js';
+import { compareShape } from '../js/compare.js';
 
 // Swing direction (which way the canonical pose is mirrored) for strokes
 // filmed from behind and in front, where the hand moves mostly towards or
@@ -60,7 +61,10 @@ test('behind-view comparisons against slightly shifted copies of the same stroke
           const tag = `${r.id} cut +${off}, contact ${d >= 0 ? '+' : ''}${d}`;
           assert.equal(stu.dir, ref.dir, `${tag}: mirrored`);
           assert.ok(Math.abs(stu.events.prep + off - ref.events.prep) <= 3, `${tag}: preparation moved`);
-          assert.ok(A.compareStrokes(stu, ref).score >= 70, `${tag}: score ${A.compareStrokes(stu, ref).score}`);
+          const { score } = compareShape(stu, { ref });
+          // Far better than the same stroke the wrong way round.
+          const wrong = compareShape({ ...stu, canon: stu.canon.map((f) => f.map((p) => [-p[0], p[1]])) }, { ref }).score;
+          assert.ok(score >= 60 && score - wrong >= 20, `${tag}: score ${score}, mirrored ${wrong}`);
         }
       }
     }

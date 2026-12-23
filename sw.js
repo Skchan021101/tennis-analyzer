@@ -1,9 +1,9 @@
 // Offline cache so the app keeps working courtside with a weak connection.
 // Bump with each release so old caches are dropped.
-const CACHE = 'stroke-match-v12';
+const CACHE = 'stroke-match-v13';
 const SHELL = [
   './', 'index.html', 'css/styles.css', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png',
-  'js/app.js', 'js/analysis.js', 'js/shotmodel.js', 'js/capture.js', 'js/demo.js', 'js/longclip.js', 'js/pose.js', 'js/prokeypoints.js', 'js/session.js', 'js/shots.js', 'js/store.js', 'js/viewer.js', 'js/coachvideo.js', 'js/report.js', 'js/drills.js',
+  'js/app.js', 'js/analysis.js', 'js/shotmodel.js', 'js/capture.js', 'js/compare.js', 'js/moments.js', 'js/proranges.js', 'js/swingdraw.js', 'js/demo.js', 'js/longclip.js', 'js/pose.js', 'js/prokeypoints.js', 'js/session.js', 'js/shots.js', 'js/store.js', 'js/tracker.js', 'js/trackview.js', 'js/sound.js', 'js/viewer.js', 'js/coachvideo.js', 'js/report.js', 'js/drills.js',
   'vendor/tf-4.22.0.min.js', 'library/starter.json',
 ];
 // The pose models (5 MB and 12 MB) are cached the first time they're used.

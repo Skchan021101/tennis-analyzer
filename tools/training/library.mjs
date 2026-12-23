@@ -9,6 +9,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as A from '../../js/analysis.js';
 import { SHOT_BY_ID } from '../../js/shots.js';
+import { compareShape, proRange } from '../../js/compare.js';
+import { contactClear } from './ranges.mjs';
 import { loadClips, strokeOf, loadStrokeFile, backhandLabel } from './features.mjs';
 
 const [outDir, perArg] = process.argv.slice(2);
@@ -45,14 +47,19 @@ for (const c of clips) {
   const s = strokeOf(c, c.hand);
   if (!s || s.relaxed) continue;
   const { stroke } = A.recut(s.full, label);
-  const an = A.analyzeStroke(stroke, { shot: label, hand: c.hand });
+  // The whole preparation must be there: a reference that starts in the middle
+  // of the swing has no take-back to compare with.
+  if (stroke.contact < 0.9 * SHOT_BY_ID[label].pre * stroke.fps) continue;
+  const an = A.analyzeStroke(stroke, { shot: label, hand: c.hand, view: c.view });
   if (an.handSwapped || an.legsHidden || an.armHidden) continue;
   const q = A.strokeQuality(stroke, an.events.contact, { hand: c.hand });
-  if (!q.ok) continue;
+  if (!q.ok || !contactClear(stroke, c.hand)) continue;
   let conf = 0;
   for (const f of stroke.frames) for (const p of f.slice(5)) conf += p[2];
   conf /= stroke.frames.length * 12;
-  cands.push({ c, label, stroke, an, conf });
+  // Prefer strokes typical of skilled players over one-offs (run ranges.mjs first).
+  const typical = compareShape(an, { range: proRange(label, c.view) })?.score ?? 0;
+  cands.push({ c, label, stroke, an, rank: 100 * conf + typical - (an.prepUnclear ? 15 : 0) });
 }
 
 const round = (frames) => frames.map((f) => f.map((p) => [Math.round(p[0] * 10) / 10, Math.round(p[1] * 10) / 10, Math.round(p[2] * 100) / 100]));
@@ -62,10 +69,10 @@ const summary = [];
 for (const shot of Object.keys(SHOT_BY_ID)) {
   for (const view of ['side', 'behind', 'front']) {
     const pool = cands.filter((x) => x.label === shot && x.c.view === view);
-    // One stroke per player (best tracked), then the best players; if there
+    // One stroke per player (best tracked, most typical), then the best players; if there
     // are fewer players than wanted, add each player's next-best strokes.
     const byPlayer = new Map();
-    for (const x of pool.sort((a, b) => b.conf - a.conf)) {
+    for (const x of pool.sort((a, b) => b.rank - a.rank)) {
       const k = `${x.c.source}/${x.c.player}`;
       if (!byPlayer.has(k)) byPlayer.set(k, []);
       byPlayer.get(k).push(x);
@@ -84,6 +91,7 @@ for (const shot of Object.keys(SHOT_BY_ID)) {
         fps: x.stroke.fps, width: x.c.w, height: x.c.h,
         contact: x.an.events.contact, frames: round(x.stroke.frames), images: [],
         source: SOURCES[x.c.source].note,
+        starter: 2, // edition of the starter set: js/app.js replaces older ones
       });
     }
     summary.push(`${shot.padEnd(10)} ${view.padEnd(7)} ${chosen.length} refs (${byPlayer.size} players available)`);

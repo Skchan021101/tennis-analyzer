@@ -1,4 +1,4 @@
-import { SHOTS, SHOT_BY_ID, VIEWS, AUTO, METRICS, shotFromName } from './shots.js';
+import { SHOTS, SHOT_BY_ID, VIEWS, AUTO, METRICS, CALLS, cueFor, shotFromName } from './shots.js';
 import * as A from './analysis.js';
 import { createEstimator } from './pose.js';
 import { openVideo, processClip, extractFrames, MAX_CLIP_SECONDS, MAX_CLIP_TEXT, bitmapsToBlobs, blobsToBitmaps, LiveSession } from './capture.js';
@@ -6,12 +6,18 @@ import * as store from './store.js';
 import { StrokeViewer } from './viewer.js';
 import { makeDemoSamples, DEMO_SIZE } from './demo.js';
 import { isKeypointCsv, refsFromKeypointFiles, clipTiming, TIMING_KEYS } from './prokeypoints.js';
-import { summarizeSession, planFrames, SESSION_LIMITS, sessionRecord, progressByShot, GOOD } from './session.js';
+import { summarizeSession, planFrames, SESSION_LIMITS, sessionRecord, progressByShot, SCORING } from './session.js';
 import { videoSupported, recordCoachVideo, extFor } from './coachvideo.js';
 import { aggregateFindings } from './report.js';
+import { decodeSound, matchHits } from './sound.js';
+import { MOMENTS, CLEAR, proRange, compareShape, matchScore, describeDiff, rangeShape, strokeShape } from './compare.js';
+import { drawMoment, reach } from './moments.js';
+import { SwingTrace, drawFigure, drawRibbon, drawRing, BALL } from './swingdraw.js';
+import { TrackView, poseTrack, recordTrack } from './trackview.js';
+import { SwingTracker, liveStats, framing } from './tracker.js';
 import { LONG_CLIP, MAX_CLIP, SCAN, MEASURE_FPS, strokeSpan, planWindows, confirmStrokes, secondsLeft, fmtLeft } from './longclip.js';
 
-const APP_VERSION = 'Version 12 · session progress, coach video and player report';
+const APP_VERSION = 'Version 13';
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const viewName = (id) => VIEWS.find((v) => v.id === id)?.name || id;
@@ -140,34 +146,80 @@ function selectedRef() {
   return id && id !== BEST ? state.refs.find((r) => r.id === id) || null : null;
 }
 
-// References a stroke can be compared with: same shot, and the same camera
-// angle when the library has any from that angle.
+// References that can be shown next to a stroke: same shot, and the same
+// camera angle when the library has any from that angle.
 function candidateRefs(shot) {
   const refs = refsForShot(shot);
   const same = refs.filter((r) => r.view === state.view);
   return same.length ? same : refs;
 }
 
-// The reference most similar to this stroke.
+// The reference that moves most like this stroke. Real video is easier to
+// learn from than a stick figure, so it wins when it is nearly as close.
 function closestRef(analysis, shot) {
   let best = null;
   for (const ref of candidateRefs(shot)) {
-    const cmp = A.compareStrokes(analysis, refAnalysis(ref));
-    if (cmp.score != null && (!best || cmp.score > best.score)) best = { ref, score: cmp.score };
+    const cmp = compareShape(analysis, { ref: refAnalysis(ref), spread: proRange(shot, state.view) });
+    const v = (cmp?.score ?? -1) + (ref.images?.length ? 8 : 0);
+    if (!best || v > best.v) best = { ref, v };
   }
   return best?.ref || null;
 }
 
-// The reference a stroke of this shot is scored against: the one chosen for
-// the shot (as the reference menu picks it), or the closest match.
+// The player shown next to a stroke of this shot: the one the coach chose, or
+// the closest. pinned: the coach chose it, so the stroke is scored against
+// that one player instead of all the pros.
 function refForShot(analysis, shot) {
   const refs = refsForShot(shot);
   const pref = prefs.refByShot?.[shot];
-  if (pref === 'none') return null;
+  if (pref === 'none') return { ref: null, pinned: false };
   const chosen = pref && pref !== BEST ? refs.find((r) => r.id === pref) : null;
-  if (chosen) return chosen;
-  return refs.length > 1 ? closestRef(analysis, shot) : refs[0] || null;
+  if (chosen) return { ref: chosen, pinned: true };
+  return { ref: refs.length > 1 ? closestRef(analysis, shot) : refs[0] || null, pinned: false };
 }
+
+// Compare a stroke. Normally with how all the pros in js/proranges.js hit it
+// from this camera angle (stretched to include the coach's own reference, if
+// that is the one on screen); with one player when pinned. A player filmed
+// from another angle is never scored against: the numbers would mean nothing.
+// against: { an, view, own } or null.
+function judge(an, shot, view, against, { pinned = false, name = 'the reference' } = {}) {
+  const range = proRange(shot, view);
+  const usable = against && against.view === view ? against.an : null;
+  const alone = usable && (pinned || !range);
+  const ref = alone || (usable && against.own) ? usable : null;
+  const evaluation = A.evaluate(an.metrics, ref?.metrics || null, shot, name, view, { range, pinned: !!alone });
+  const shape = compareShape(an, { range: alone ? null : range, ref, spread: range });
+  const score = matchScore(shape, evaluation.rows);
+  const comparison = score == null ? null : { score, phases: shape.phases, diffs: shape.diffs };
+  // The body position to aim for at each moment, for the pictures.
+  const target = alone ? strokeShape(ref) : range ? Object.fromEntries(MOMENTS.map((m) => [m.id, rangeShape(range, m.id)])) : null;
+  return { evaluation, comparison, target, withPros: !alone && !!range, otherAngle: !!against && !usable };
+}
+const refAgainst = (ref) => (ref ? { an: refAnalysis(ref), view: ref.view, own: !ref.starter && !/^ref_(mocap|mvst)_/.test(ref.id) } : null);
+
+// What to tell the student first: the checkpoint furthest out, or a body
+// position clearly unlike the pros'. null when nothing stands out.
+const TIP_MOMENT = { loadKnee: 'prep', takeback: 'prep', shoulderTurn: 'prep', swingTime: 'prep', tossArm: 'prep', finishHeight: 'finish' };
+function findings(c) {
+  const out = (c.evaluation?.tips || []).map((t) => ({ cue: cueFor(t.key, c.shot, t.direction) || METRICS[t.key].short, why: t.plain, moment: TIP_MOMENT[t.key] || 'contact' }));
+  const names = SHOT_BY_ID[c.shot].phases, seen = new Set();
+  for (const d of c.comparison?.diffs || []) {
+    if (d.z < CLEAR || d.moment === 'swing' || seen.has(d.moment)) continue;
+    seen.add(d.moment);
+    const at = { prep: names[0], contact: names[1], finish: names[2] }[d.moment].toLowerCase();
+    out.push({ cue: describeDiff(d, c.analysis.view), why: `At the ${at}, the ${d.name} is ${d.deg && d.deg <= 90 ? `about ${d.deg}° away from` : 'clearly unlike'} ${c.withPros ? 'how the pros have it' : 'the player shown'}.`, moment: d.moment, shape: true });
+  }
+  return out;
+}
+// The same in one line, for the live call and the clip timeline.
+function verdict(c) {
+  const first = findings(c)[0];
+  if (first) return { kind: 'work', cue: first.cue };
+  return c.evaluation?.rated || c.comparison ? { kind: 'good', cue: 'On target' } : { kind: 'none', cue: 'Couldn\'t measure that one' };
+}
+const callName = (c) => `${CALLS[c.shot] || SHOT_BY_ID[c.shot].name}${isUnsure(c) ? '?' : ''}`;
+const isUnsure = (c) => state.shot === 'auto' && !c.manualShot && !c.detected.sure;
 
 // The session entry (live or clip stroke) a result belongs to, if any.
 const sessionEntry = (c) => (c ? state.liveStrokes.find((x) => x.current === c) || null : null);
@@ -176,12 +228,11 @@ const sessionEntry = (c) => (c ? state.liveStrokes.find((x) => x.current === c) 
 function scoreEntry(e) {
   const c = e.current;
   if (!c) return;
-  const ref = refForShot(c.analysis, c.shot);
-  const res = A.evaluate(c.analysis.metrics, ref ? refAnalysis(ref).metrics : null, c.shot, 'the reference', state.view);
-  const cmp = ref ? A.compareStrokes(c.analysis, refAnalysis(ref)) : null;
-  e.score = cmp?.score ?? null;
-  e.onTarget = res.onTarget;
-  e.rated = res.rated;
+  const { ref, pinned } = refForShot(c.analysis, c.shot);
+  Object.assign(c, judge(c.analysis, c.shot, state.view, refAgainst(ref), { pinned }));
+  e.score = c.comparison?.score ?? null;
+  e.onTarget = c.evaluation.onTarget;
+  e.rated = c.evaluation.rated;
   e.shot = c.shot;
 }
 
@@ -217,12 +268,14 @@ function refreshSetup() {
     : `<strong>Filming ${esc(cfg.name.toLowerCase())}:</strong> ${esc(cfg.film)}`;
   if (state.view !== 'side') {
     $('film-tip').innerHTML += state.view === 'front'
-      ? ' <strong>Front camera:</strong> shot recognition is less reliable from the front (about 66% right, against 83% side-on) and elbow, knee and contact-in-front checks are hidden. Side-on gives the most complete analysis.'
+      ? ' <strong>Front camera:</strong> shot recognition is less reliable from the front (about 66% right, against 86% side-on) and elbow, knee and contact-in-front checks are hidden. Side-on gives the most complete analysis.'
       : ' <strong>Behind camera:</strong> shot recognition works about as well as side-on, but elbow, knee and contact-in-front checks need a side-on camera.';
   }
+  $('setup-summary').textContent = `${state.shot === 'auto' ? 'Any shot' : SHOT_BY_ID[state.shot].name}, ${{ side: 'side-on', behind: 'from behind', front: 'from the front' }[state.view]}, ${state.hand === 'L' ? 'left' : 'right'}-handed`;
+  document.querySelector('.court').classList.toggle('compact', state.liveStrokes.length > 0 || (!!state.current && state.current.source !== 'demo'));
   const sel = $('ref-select');
   if (!shot) {
-    sel.innerHTML = '<option value="">Matched to each detected shot</option>';
+    sel.innerHTML = '<option value="">The pros, for each shot</option>';
     sel.disabled = true;
   } else sel.disabled = false;
   const names = new Set(state.sessions.map((s) => s.student).filter(Boolean));
@@ -230,9 +283,10 @@ function refreshSetup() {
   if (!shot) return;
   const refs = refsForShot(shot);
   const nBest = candidateRefs(shot).length;
-  sel.innerHTML = (refs.length > 1 ? `<option value="${BEST}">Closest match of ${nBest} ${nBest === 1 ? 'reference' : 'references'}${nBest < refs.length ? ` (${viewName(state.view).toLowerCase()})` : ''}</option>` : '')
-    + refs.map((r) => `<option value="${r.id}">${esc(r.label)} · ${viewName(r.view)}${r.view !== state.view ? ' (different angle)' : ''}</option>`).join('')
-    + `<option value="">${refs.length ? 'Guide ranges only (no reference)' : `No ${esc(cfg.name.toLowerCase())} reference yet: guide ranges`}</option>`;
+  const pros = !!proRange(shot, state.view);
+  sel.innerHTML = (refs.length > 1 ? `<option value="${BEST}">${pros ? 'The pros, showing the closest player' : 'The closest player'}</option>` : '')
+    + refs.map((r) => `<option value="${r.id}">${esc(r.label)}${r.view !== state.view ? ` (filmed ${viewName(r.view).toLowerCase()}: not scored)` : ''}</option>`).join('')
+    + `<option value="">${pros ? 'The pros, without showing a player' : `Guide ranges only${refs.length ? '' : `: no ${esc(cfg.name.toLowerCase())} in the library yet`}`}</option>`;
   const pref = prefs.refByShot?.[shot];
   if (pref === 'none') sel.value = '';
   else if (pref === BEST && refs.length > 1) sel.value = BEST;
@@ -275,7 +329,7 @@ function averageTiming(ref) {
 }
 
 function refSide(ref) {
-  return { analysis: refAnalysis(ref), frames: ref.frames, width: ref.width, height: ref.height, images: state.refBitmaps.get(ref.id) || null, label: ref.label, ref };
+  return { analysis: refAnalysis(ref), frames: ref.frames, width: ref.width, height: ref.height, images: state.refBitmaps.get(ref.id) || null, label: refName(ref), ref };
 }
 
 // Decoded frames are large, so only the last few references keep them.
@@ -364,22 +418,25 @@ async function renderCurrent() {
   const shotId = isDemo ? 'forehand' : c.shot;
   const cfg = SHOT_BY_ID[shotId];
   refreshSetup();
-  let refData = null;
-  if (isDemo) refData = c.demoRef;
-  else {
-    const best = $('ref-select').value === BEST;
-    const ref = best ? closestRef(c.analysis, c.shot) : selectedRef();
-    if (ref) {
-      await loadRefBitmaps(ref);
-      refData = refSide(ref);
-      if (best) refData.label = `${ref.label} (closest of ${candidateRefs(c.shot).length})`;
+  let refData = null, res;
+  if (isDemo) {
+    refData = c.demoRef;
+    c.shot = shotId;
+    res = judge(c.analysis, shotId, 'side', { an: refData.analysis, view: 'side' }, { pinned: true, name: 'the example pro' });
+  } else {
+    const pick = refForShot(c.analysis, c.shot);
+    if (pick.ref) {
+      await loadRefBitmaps(pick.ref);
+      if (state.current !== c) return; // another stroke was opened meanwhile
+      refData = refSide(pick.ref);
     }
-    c.refUsed = ref || null;
+    c.refUsed = pick.ref;
     // Session review: compare with this student's own best stroke instead.
     if (c.vs) {
       refData = { analysis: c.vs.analysis, frames: c.vs.stroke.frames, width: c.vs.width, height: c.vs.height, images: c.vs.images, label: c.vsLabel };
       c.refUsed = null;
-    }
+      res = judge(c.analysis, c.shot, state.view, { an: c.vs.analysis, view: state.view }, { pinned: true, name: 'their best stroke' });
+    } else res = judge(c.analysis, c.shot, state.view, refAgainst(pick.ref), { pinned: pick.pinned });
   }
   const studentLabel = isDemo ? 'Demo student' : (c.student || state.student || 'Student');
   const studentSide = { analysis: c.analysis, frames: c.stroke.frames, width: c.width, height: c.height, images: c.images, label: studentLabel };
@@ -392,67 +449,56 @@ async function renderCurrent() {
   $('save-as-ref').hidden = isDemo;
   $('discard-stroke').hidden = !sessionEntry(c);
   $('save-ref-form').hidden = true;
-  document.querySelector('.result .contact-adjust').hidden = isDemo;
+  $('contact-adjust').hidden = isDemo;
 
-  // Tips say "the reference"; the full reference name is shown in the heading.
-  const evalRes = A.evaluate(c.analysis.metrics, refData?.analysis.metrics || null, shotId, isDemo ? 'the demo pro' : c.vs ? 'their best stroke' : 'the reference', isDemo ? 'side' : state.view);
-  let cmp = refData ? A.compareStrokes(c.analysis, refData.analysis) : null;
-  if (cmp && cmp.score == null) cmp = null; // nothing comparable was tracked
-  c.evaluation = evalRes;
-  c.comparison = cmp;
+  Object.assign(c, res);
+  const { evaluation: evalRes, comparison: cmp } = res;
 
-  // Score
-  const ring = $('score-ring'), num = $('score-num');
-  if (cmp) {
-    ring.style.setProperty('--p', cmp.score);
-    ring.style.setProperty('--ring', cmp.score >= 75 ? 'var(--good)' : cmp.score >= 55 ? 'var(--close)' : 'var(--work)');
-    num.textContent = String(cmp.score);
-    num.className = 'score-num';
-    ring.setAttribute('aria-label', `Match score ${cmp.score} out of 100`);
-  } else {
-    const p = evalRes.rated ? Math.round((100 * evalRes.onTarget) / evalRes.rated) : 0;
-    ring.style.setProperty('--p', p);
-    ring.style.setProperty('--ring', 'var(--court)');
-    num.textContent = `${evalRes.onTarget}/${evalRes.rated}`;
-    num.className = 'score-num small';
-    ring.setAttribute('aria-label', `${evalRes.onTarget} of ${evalRes.rated} checkpoints on target`);
-  }
+  // The score stays small: it is for following progress, not the lesson.
+  const box = $('score-ring');
+  box.hidden = !cmp && !evalRes.rated;
+  $('score-num').textContent = cmp ? String(cmp.score) : `${evalRes.onTarget}/${evalRes.rated}`;
+  $('score-label').textContent = !cmp ? 'measurements on target' : c.vs ? 'match with their best' : res.withPros ? 'match with the pros' : isDemo ? 'match with the example' : 'match with this player';
   const auto = !isDemo && state.shot === 'auto' && !c.manualShot; // not after a manual fix or for a saved stroke
   const when = c.source === 'history' ? fmtDate(c.createdAt) : c.clipAt != null ? `${fmtTime(c.clipAt)} into the clip` : new Date(c.createdAt).toLocaleTimeString(undefined, { timeStyle: 'short' });
-  $('result-eyebrow').textContent = `${studentLabel} · ${c.source === 'live' ? 'Live' : isDemo ? 'Example' : c.source === 'history' ? 'Saved' : 'Clip'} · ${when}${auto ? ' · Shot detected automatically' : ''}`;
+  $('result-eyebrow').textContent = isDemo ? 'Example player' : `${studentLabel}, ${when}`;
   $('result-title').textContent = cfg.name;
-  let sub = cmp ? `Match with ${refData.label}` : `Checked against guide ranges. Add a ${cfg.name.toLowerCase()} reference in the Pro library for a match score.`;
+  const g = proRange(shotId, state.view), notes = [];
+  if (isDemo) notes.push('');
+  else if (c.vs) notes.push(`Compared with ${c.vsLabel}.`);
+  else if (res.withPros) notes.push(`Compared with ${g.strokes} strokes by ${g.players} skilled players filmed from this angle.${g.players < 3 ? ' That is few, so treat the score as a rough guide.' : ''}`);
+  else if (cmp) notes.push(`Compared with ${refData.label}.`);
+  else notes.push(`There are no pro strokes to compare this ${cfg.name.toLowerCase()} with from this angle yet, so it is checked against general guide ranges. Add one in the Pro library for a match score.`);
+  if (res.otherAngle) notes.push('The player shown was filmed from another angle, so look at the shape of the swing only: nothing is scored against them.');
+  let sub = notes.join(' ');
   // When the recogniser isn't sure, offer its two best guesses as one-tap fixes.
   const pick = $('shot-pick');
   const unsure = auto && !c.manualShot && !c.detected.sure;
   pick.hidden = !unsure;
   if (unsure) {
-    pick.innerHTML = `<span>Not sure which shot this is:</span>${c.detected.alternatives.map((a) => `<button type="button" class="chip" data-pick="${a.shot}" aria-pressed="${a.shot === c.shot}">${esc(SHOT_BY_ID[a.shot].name)}</button>`).join('')}<span class="pick-hint">or choose any shot above</span>`;
+    pick.innerHTML = `<span>Not sure which shot this is:</span>${c.detected.alternatives.map((a) => `<button type="button" class="chip" data-pick="${a.shot}" aria-pressed="${a.shot === c.shot}">${esc(SHOT_BY_ID[a.shot].name)}</button>`).join('')}<span class="pick-hint">or choose another shot at the top</span>`;
   }
-  if (c.analysis.handSwapped) sub += ` · The hitting arm looked like the ${c.analysis.hand === 'L' ? 'left' : 'right'} one; check the "Plays" setting.`;
-  if (!isDemo && c.analysis.legsHidden) sub += ' · The legs weren\'t clearly in view, so the knee and stance checks were skipped. Move the camera back so the whole body is in frame.';
-  if (!isDemo && c.analysis.armHidden) sub += ' · The hitting arm was hard to track, so arm checks may be missing. Try better light or a faster frame rate.';
+  if (c.analysis.handSwapped) sub += ` The hitting arm looked like the ${c.analysis.hand === 'L' ? 'left' : 'right'} one; check the "Plays" setting.`;
+  if (!isDemo && c.analysis.legsHidden) sub += ' The legs weren\'t clearly in view, so the knee and stance checks were skipped. Move the camera back so the whole body is in frame.';
+  if (!isDemo && c.analysis.armHidden) sub += ' The hitting arm was hard to track, so arm checks may be missing. Try better light or a faster frame rate.';
   $('result-sub').textContent = sub;
 
-  const pb = $('phase-bars');
-  if (cmp) {
-    pb.hidden = false;
-    pb.innerHTML = [['prep', cfg.phases[0]], ['contact', cfg.phases[1]], ['finish', cfg.phases[2]]].map(([k, name]) => {
-      const v = cmp.phases[k];
-      const col = v >= 75 ? 'var(--good)' : v >= 55 ? 'var(--close)' : 'var(--work)';
-      return `<dt>${esc(name)}</dt><dd><div class="track"><div class="fill" style="width:${v ?? 0}%;background:${col}"></div></div></dd><dd class="num">${v ?? '–'}</dd>`;
-    }).join('');
-  } else pb.hidden = true;
-
-  // What's working, then what to fix
-  $('works').innerHTML = evalRes.strengths.map((t) => `<li><span>${esc(t.text)}</span></li>`).join('');
+  // One thing to work on, then the rest.
+  const list = findings(c), first = list[0];
+  $('fix').classList.toggle('good', !first);
+  $('fix-title').textContent = first ? 'Work on this first' : evalRes.rated ? 'Nothing big to fix' : 'Couldn\'t measure this one';
+  $('fix-cue').textContent = first ? first.cue : evalRes.rated ? 'Keep hitting it like that' : 'Film the whole body';
+  $('fix-why').textContent = first ? first.why : evalRes.rated ? `Everything measured is ${c.vs ? 'like their best stroke' : res.withPros ? 'within what the pros do' : 'on target'}.` : 'Step back until the player\'s head and feet stay in the picture for the whole swing.';
+  $('fix-show').hidden = !first;
+  $('fix-show').dataset.moment = first?.moment || '';
+  $('tips-box').hidden = list.length < 2;
+  $('tips').innerHTML = list.slice(1, 4).map((t) => `<li><button type="button" data-moment="${t.moment}"><b>${esc(t.cue)}</b><small>${esc(t.why)}</small></button></li>`).join('');
   $('works-box').hidden = !evalRes.strengths.length;
-  $('tips').innerHTML = evalRes.tips.length
-    ? evalRes.tips.map((t) => `<li><span>${esc(t.text)}</span></li>`).join('')
-    : `<li class="good"><span>${evalRes.rated ? 'All checkpoints are within range of ' + esc(refData ? refData.label : 'the guide ranges') + '. Use the overlay to fine-tune the swing shape.' : 'No checkpoints could be measured. Make sure the whole body is visible.'}</span></li>`;
+  $('works').innerHTML = evalRes.strengths.map((t) => `<li><div class="plain"><b>${esc(METRICS[t.key].label)}</b><small>${esc(t.plain)}</small></div></li>`).join('');
+  renderMoments(c, res, cfg);
 
   // Checkpoints
-  $('target-col').textContent = refData ? 'Reference' : 'Guide';
+  $('target-col').textContent = res.withPros ? 'Pros' : cmp ? (c.vs ? 'Best' : 'Player') : 'Guide';
   $('cp-view-note').textContent = !isDemo && state.view !== 'side'
     ? `Elbow and knee angles, contact in front, trunk lean and take-back are hidden: they need a side-on camera.` : '';
   const statusText = { good: 'On target', close: 'Close', work: 'Work on', none: '–' };
@@ -475,6 +521,57 @@ async function renderCurrent() {
   }
 }
 
+// Take-back, contact and finish as pictures: the student over the shadow of
+// the pros' position, with what is clearly off picked out.
+function renderMoments(c, res, cfg) {
+  const an = c.analysis, ids = ['prep', 'contact', 'finish'];
+  const shapes = Object.fromEntries(ids.map((id) => [id, res.target?.[id] || null]));
+  const box = reach(an, shapes);
+  const diffs = (res.comparison?.diffs || []).filter((d) => d.z >= CLEAR);
+  $('moment-row').innerHTML = ids.map((id, i) => {
+    const mine = diffs.filter((d) => d.moment === id), judged = res.comparison?.phases[id] != null;
+    // The advice for this moment, so the picture never contradicts it.
+    const cue = findings(c).find((t) => t.moment === id)?.cue;
+    const text = cue || (mine.length ? describeDiff(mine[0], an.view) : judged ? (res.withPros ? 'Like the pros' : 'Matches') : 'Not judged');
+    return `<button type="button" class="moment ${cue || mine.length ? 'work' : judged ? 'good' : 'none'}" data-moment="${id}"><canvas width="360" height="480"></canvas><b>${esc(cfg.phases[i])}</b><span>${esc(text)}</span></button>`;
+  }).join('');
+  [...$('moment-row').children].forEach((b, i) => {
+    const id = ids[i];
+    drawMoment(b.querySelector('canvas'), an, id, shapes[id], new Set(diffs.filter((d) => d.moment === id).map((d) => d.part)), box);
+  });
+  $('moments-key').innerHTML = `<span><i></i>${c.source === 'demo' ? 'Player' : esc(c.student || state.student || 'Player')}</span>${res.target ? `<span class="pro"><i></i>${c.vs ? 'Their best' : res.withPros ? 'The pros, on this body' : 'The player compared with, on this body'}</span>` : ''}${diffs.length ? '<span class="off"><i></i>Clearly different</span>' : ''}`;
+}
+function showMoment(id) {
+  if (!id) return;
+  viewer.jumpTo(id);
+  $('viewer').scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+for (const id of ['moment-row', 'tips', 'fix']) $(id).addEventListener('click', (e) => showMoment(e.target.closest('[data-moment]')?.dataset.moment));
+
+// The example player's forehand beside the headline on wide screens: the pose
+// at contact with the swing drawn the way the tracker draws one.
+function drawCourtSwing({ stroke, analysis }) {
+  const cv = $('court-swing'), W = cv.width = 1120, H = cv.height = 860, ctx = cv.getContext('2d');
+  const f = stroke.frames, c = analysis.events.contact, k = 2.6;
+  const feet = Math.max(...f.map((q) => Math.max(q[15][1], q[16][1])));
+  const place = (q) => q.map((p) => [(p[0] - 320) * k + W * 0.54, (p[1] - feet) * k + H - 95, p[2]]);
+  const pts = [];
+  for (let i = Math.max(1, analysis.events.prep); i <= Math.min(f.length - 1, analysis.events.finish); i++) {
+    const [a, b] = [place(f[i - 1])[10], place(f[i])[10]];
+    pts.push({ x: b[0], y: b[1], t: i, v: Math.hypot(b[0] - a[0], b[1] - a[1]) });
+  }
+  const top = Math.max(1, ...pts.map((p) => p.v));
+  for (const p of pts) p.v /= top;
+  const kps = place(f[c]), u = W / 150;
+  drawRing(ctx, kps, 'ready', u);
+  drawRibbon(ctx, { pts, at: null, alpha: 1 }, u);
+  drawFigure(ctx, kps, 'R', u * 2.4);
+  ctx.beginPath(); ctx.arc(kps[0][0] - 8, kps[0][1], 40, 0, 2 * Math.PI);
+  ctx.strokeStyle = 'rgba(255,255,255,0.9)'; ctx.lineWidth = u * 1.9; ctx.stroke();
+  ctx.beginPath(); ctx.arc(...kps[10].slice(0, 2), u * 4, 0, 2 * Math.PI);
+  ctx.fillStyle = '#fff'; ctx.fill(); ctx.lineWidth = u * 1.4; ctx.strokeStyle = '#0d3a63'; ctx.stroke();
+}
+
 // ---------- demo ----------
 function showDemo() {
   const mk = (kind) => {
@@ -484,30 +581,37 @@ function showDemo() {
     return { stroke, analysis: A.analyzeStroke(stroke, { shot: 'forehand', hand: 'R' }) };
   };
   const pro = mk('pro'), stu = mk('student');
+  drawCourtSwing(pro);
   setCurrent({
     source: 'demo', createdAt: Date.now(), stroke: stu.stroke, analysis: stu.analysis, images: null, ...DEMO_SIZE,
     demoRef: { analysis: pro.analysis, frames: pro.stroke.frames, ...DEMO_SIZE, images: null, label: 'Demo pro' },
   });
 }
 
-// ---------- contact adjust ----------
-function nudgeContact(delta) {
+// ---------- moments set by the coach ----------
+// The coach sees better than the computer where the take-back ends or the
+// ball is hit: move that moment a frame at a time and everything is judged
+// again. Take-back and finish are kept with the stroke as marks.
+function nudgeMoment(delta) {
   const c = state.current;
   if (!c || c.source === 'demo') return;
-  const full = c.full.stroke;
-  const at = full.contact + (c.analysis.events.contact - c.stroke.contact) + delta;
-  c.full.stroke = { ...full, contact: Math.max(1, Math.min(full.frames.length - 2, at)) };
+  const which = $('adjust-moment').value;
+  const full = c.full.stroke, last = full.frames.length - 1;
+  const shift = full.contact - c.stroke.contact; // from the cut stroke to the whole capture
+  const at = Math.max(0, Math.min(last, c.analysis.events[which] + shift + delta));
+  if (which === 'contact') c.full.stroke = { ...full, contact: Math.max(1, Math.min(last - 1, at)) };
+  else c.full.stroke = { ...full, marks: { ...full.marks, [which]: at } };
   applyShot(c, c.shot);
-  renderCurrent().then(() => viewer.jumpTo('contact'));
+  renderCurrent().then(() => viewer.jumpTo(which));
 }
-$('contact-prev').addEventListener('click', () => nudgeContact(-1));
+$('adjust-moment').addEventListener('change', (e) => viewer.jumpTo(e.target.value));
+$('contact-prev').addEventListener('click', () => nudgeMoment(-1));
 $('toggle-help').addEventListener('click', (e) => {
   const on = $('checkpoints').classList.toggle('show-help');
   e.currentTarget.setAttribute('aria-pressed', String(on));
   e.currentTarget.textContent = on ? 'Hide explanations' : 'Explain';
 });
-$('contact-next').addEventListener('click', () => nudgeContact(1));
-$('contact-show').addEventListener('click', () => viewer.jumpTo('contact'));
+$('contact-next').addEventListener('click', () => nudgeMoment(1));
 
 // ---------- clip analysis ----------
 // Every stroke found in a clip joins the session list (the same one the live
@@ -546,13 +650,18 @@ async function analyzeClipFile(file) {
     if (video.duration > MAX_CLIP) throw new Error(`That clip is ${Math.round(video.duration / 60)} minutes long. Clips up to ${MAX_CLIP / 60} minutes can be analyzed: trim it or split it into parts.`);
     const opts = { hand: state.hand, shot: state.shot, view: state.view };
     const long = video.duration / timeScale > LONG_CLIP;
+    // Slowed-down sound no longer cracks, so slow motion goes without.
+    const listening = timeScale === 1 ? decodeSound(file) : Promise.resolve(null);
     const found = long ? await trackLongClip(video, timeScale, opts, signal) : await trackShortClip(video, timeScale, opts, signal);
+    if (active()) setProgress('', 'Listening for the ball…', 1);
+    const sound = await listening;
     if (!active()) { URL.revokeObjectURL(video.src); return; }
+    if (sound) hearContacts(found.strokes, sound);
     clipAbort = null;
     hideProgress('');
     releaseCurrent(); // a clip starts a new session
     state.current = null;
-    state.clip = { video, duration: video.duration / timeScale, long };
+    state.clip = { video, duration: video.duration / timeScale, long, timeScale, sound, seqs: found.seqs, name: file.name };
     video = null; // kept for the session's frames
     if (found.stopped) showMessage($('analyze-message'), `Stopped: ${found.strokes.length === 1 ? '1 stroke was' : `${found.strokes.length} strokes were`} measured before you stopped.`, 'ok');
     if (!found.strokes.length) {
@@ -562,12 +671,13 @@ async function analyzeClipFile(file) {
       return;
     }
     const now = Date.now();
-    state.liveStrokes = found.strokes.map((s) => ({ full: s.full, bitmaps: null, width: found.width, height: found.height, createdAt: now, owner: null, times: s.times, at: s.at }));
+    state.liveStrokes = found.strokes.map((s) => ({ full: s.full, bitmaps: null, width: found.width, height: found.height, createdAt: now, owner: null, times: s.times, at: s.at, heard: s.heard ?? null }));
     for (const e of state.liveStrokes) {
       e.current = buildCurrent('clip', e.full, null, e.width, e.height, { createdAt: now, clipAt: e.at });
       scoreEntry(e);
     }
     renderSessionReview();
+    await openTrack();
     await selectLiveStroke(0);
     if (long && found.strokes.length > 1) $('session-review').scrollIntoView({ behavior: 'smooth', block: 'start' });
   } catch (e) {
@@ -579,6 +689,17 @@ async function analyzeClipFile(file) {
   } finally {
     try { await wake?.release(); } catch { /* ignore */ }
   }
+}
+
+// The hand is fastest close to the hit but rarely on the exact frame. A crack
+// heard at that moment gives the time of contact itself.
+function hearContacts(strokes, sound) {
+  matchHits(strokes.map((s) => s.at), sound.hits).forEach((h, i) => {
+    if (!h) return;
+    const s = strokes[i], f = s.full;
+    f.contact = Math.max(1, Math.min(f.frames.length - 2, f.contact + Math.round((h.t - s.at) * f.fps)));
+    s.at = s.heard = h.t;
+  });
 }
 
 function clipStroke(res, contact) {
@@ -604,7 +725,7 @@ async function trackShortClip(video, timeScale, opts, signal) {
   }
   let contacts = A.detectStrokes(res.seq, opts);
   if (!contacts.length) contacts = A.detectStrokes(res.seq, { ...opts, sensitivity: 2.5, relative: 0.3 });
-  return { width: res.width, height: res.height, strokes: contacts.map((c) => clipStroke(res, c)), stopped };
+  return { width: res.width, height: res.height, strokes: contacts.map((c) => clipStroke(res, c)), stopped, seqs: [res.seq] };
 }
 
 // Long clips: scan the whole clip with the fast model to find the swings,
@@ -630,7 +751,7 @@ async function trackLongClip(video, timeScale, opts, signal) {
   const total = windows.reduce((t, w) => t + Math.max(1, Math.floor((w.end - w.start) * MEASURE_FPS)), 0);
   let done = 0, measured = 0;
   t0 = performance.now();
-  const strokes = [];
+  const strokes = [], seqs = [scan.seq]; // the scan fills in between the measured windows
   for (const w of windows) {
     let res;
     try {
@@ -640,16 +761,17 @@ async function trackLongClip(video, timeScale, opts, signal) {
       });
     } catch (e) {
       // Cancel keeps the strokes measured so far (a clip replacing this one doesn't).
-      if (e.name === 'AbortError' && clipAbort?.signal === signal && strokes.length) return { width: scan.width, height: scan.height, strokes, stopped: true };
+      if (e.name === 'AbortError' && clipAbort?.signal === signal && strokes.length) return { width: scan.width, height: scan.height, strokes, seqs, stopped: true };
       throw e;
     }
     done += Math.max(1, Math.floor((w.end - w.start) * MEASURE_FPS));
     measured += w.hits.length;
+    seqs.unshift(res.seq);
     const timeOf = (i) => res.seq.t0 + i / res.seq.fps;
     const contacts = confirmStrokes(w.hits, (o) => A.detectStrokes(res.seq, { ...opts, ...o }), timeOf);
     strokes.push(...contacts.map((c) => clipStroke(res, c)));
   }
-  return { width: scan.width, height: scan.height, strokes };
+  return { width: scan.width, height: scan.height, strokes, seqs };
 }
 
 $('clip-input').addEventListener('change', (e) => {
@@ -667,6 +789,7 @@ function releaseCurrent() {
 }
 
 function endSession() {
+  closeTrack();
   if (state.liveStrokes.length) releaseLiveStrokes();
   if (state.clip?.video) URL.revokeObjectURL(state.clip.video.src);
   state.clip = null;
@@ -701,8 +824,15 @@ async function startLive() {
   if (state.liveStrokes.length) renderLiveChips(state.current?.liveIndex ?? -1);
   else $('stroke-strip').hidden = true;
   $('live').hidden = false;
-  $('live-status').textContent = 'Loading the pose model…';
-  $('live-status').className = 'pill';
+  tracker.reset();
+  liveClock.start = 0;
+  trace.reset();
+  $('live-sheet').hidden = true;
+  $('live-guide').hidden = true;
+  showCall(null);
+  renderFeed();
+  setFullscreen(prefs.liveFull !== false);
+  setLiveState('Loading the tracker');
   try {
     const est = await getEstimator('lightning');
     const session = new LiveSession($('live-video'), $('live-overlay'));
@@ -711,8 +841,10 @@ async function startLive() {
     session.addEventListener('stroke', (e) => onLiveStroke(e.detail));
     session.addEventListener('error', (e) => showMessage($('analyze-message'), `Pose tracking error: ${e.detail.message}`, 'error'));
     state.live = session;
-    $('live-status').textContent = 'Starting camera…';
+    setLiveState('Starting the camera');
     await session.start(est, 'environment');
+    if (state.live !== session) { session.stop(); return; } // stopped while the camera was opening
+    startClock();
     document.querySelector('.live-stage').classList.toggle('mirror', session.facing === 'user');
     try { wakeLock = await navigator.wakeLock?.request('screen'); } catch { wakeLock = null; }
   } catch (e) {
@@ -753,7 +885,7 @@ function releaseLiveStrokes() {
 
 function renderLiveChips(active) {
   const n = state.liveStrokes.length;
-  $('stroke-strip-label').textContent = `${state.clip ? 'This clip' : 'This session'} · ${n} ${n === 1 ? 'stroke' : 'strokes'}`;
+  $('stroke-strip-label').textContent = `${n} ${n === 1 ? 'stroke' : 'strokes'} in this ${state.clip ? 'clip' : 'session'}`;
   const chips = $('stroke-chips');
   chips.classList.add('scroll');
   chips.innerHTML = state.liveStrokes.map((x, k) => `<button type="button" class="chip" data-i="${k}" aria-pressed="${k === active}">#${k + 1}${x.current ? ` ${esc(SHOT_BY_ID[x.current.shot].short)}${state.shot === 'auto' && !x.current.manualShot && !x.current.detected.sure ? '?' : ''}` : ''}${x.score != null ? ` <span class="chip-score">${x.score}</span>` : ''}</button>`).join('');
@@ -844,6 +976,7 @@ async function manageFrames() {
 }
 
 function renderSessionReview() {
+  renderFeed();
   const box = $('session-review');
   const list = state.liveStrokes;
   if (list.length < 2) { box.hidden = true; return; }
@@ -853,18 +986,18 @@ function renderSessionReview() {
   const sum = sessionSummary();
   if (state.clip) {
     const d = state.clip.duration;
-    $('sr-meta').textContent = `${list.length} strokes · ${d < 90 ? `${Math.round(d)} s` : `${Math.round(d / 60)} min`} of video`;
+    $('sr-meta').textContent = `${list.length} strokes in ${d < 90 ? `${Math.round(d)} s` : `${Math.round(d / 60)} min`} of video`;
   } else {
     const first = list[0].createdAt, last = list[list.length - 1].createdAt;
     const mins = Math.max(1, Math.round((last - first) / 60000));
-    $('sr-meta').textContent = `${list.length} strokes · ${mins} min`;
+    $('sr-meta').textContent = `${list.length} strokes in ${mins} min`;
   }
   const unit = (g, v) => (g.metric === 'match' ? `${v}` : `${v}%`);
   $('sr-rows').innerHTML = sum.groups.map((g) => {
     const name = SHOT_BY_ID[g.shot]?.name || g.shot;
-    const avg = g.avg == null ? '' : ` · average ${g.metric === 'match' ? `match ${g.avg}` : `${g.avg}% of checkpoints on target`}`;
-    const best = g.best ? `<button type="button" class="chip sr-best" data-sr="pick" data-i="${g.best.i}">Best #${g.best.i + 1} · ${unit(g, g.best.value)}</button>` : '';
-    const worst = g.worst ? `<button type="button" class="chip sr-worst" data-sr="pick" data-i="${g.worst.i}">Weakest #${g.worst.i + 1} · ${unit(g, g.worst.value)}</button>` : '';
+    const avg = g.avg == null ? '' : `, average ${g.metric === 'match' ? `match ${g.avg}` : `${g.avg}% of checkpoints on target`}`;
+    const best = g.best ? `<button type="button" class="chip sr-best" data-sr="pick" data-i="${g.best.i}">Best: #${g.best.i + 1}, ${unit(g, g.best.value)}</button>` : '';
+    const worst = g.worst ? `<button type="button" class="chip sr-worst" data-sr="pick" data-i="${g.worst.i}">Weakest: #${g.worst.i + 1}, ${unit(g, g.worst.value)}</button>` : '';
     const vs = g.best && g.worst ? `<button type="button" class="btn btn-secondary sr-vs" data-sr="vs" data-best="${g.best.i}" data-worst="${g.worst.i}">Weakest vs best</button>` : '';
     return `<div class="sr-row"><div class="sr-shot"><b>${esc(name)}</b><span>${g.count} ${g.count === 1 ? 'stroke' : 'strokes'}${avg}</span>${trendLine(g)}</div><div class="sr-actions">${best}${worst}${vs}</div></div>`;
   }).join('');
@@ -881,10 +1014,10 @@ function renderSessionReview() {
 function trendLine(g) {
   const parts = [];
   if (g.trend) {
-    const { n, first, last, change } = g.trend;
+    const { first, last, change } = g.trend;
     const u = g.metric === 'match' ? '' : '%';
-    const word = change >= 3 ? 'better' : change <= -3 ? 'worse' : 'about the same';
-    parts.push(`<span class="sr-trend ${change >= 3 ? 'up' : change <= -3 ? 'down' : ''}">First ${n} → last ${n}: ${first}${u} → ${last}${u} (${change > 0 ? '+' : ''}${change}, ${word})</span>`);
+    const word = change >= 3 ? 'Better' : change <= -3 ? 'Weaker' : 'About the same';
+    parts.push(`<span class="sr-trend ${change >= 3 ? 'up' : change <= -3 ? 'down' : ''}">${word} through the session: ${first}${u} at the start, ${last}${u} at the end</span>`);
   }
   if (g.streak) parts.push(`<span>Best run: ${g.streak.length} good strokes in a row (#${g.streak.from + 1}–#${g.streak.to + 1})</span>`);
   return parts.join('');
@@ -900,7 +1033,7 @@ $('sr-save').addEventListener('click', async (e) => {
   const duration = state.clip ? state.clip.duration : (list[list.length - 1].createdAt - list[0].createdAt) / 1000;
   const rec = sessionRecord(strokes, sessionSummary(), {
     id: store.newId('ses'), createdAt: Date.now(), student: state.student || 'Student',
-    source: state.clip ? 'clip' : 'live', view: state.view, hand: state.hand, duration: Math.round(duration),
+    scoring: SCORING, source: state.clip ? 'clip' : 'live', view: state.view, hand: state.hand, duration: Math.round(duration),
   });
   try {
     await store.put('sessions', rec);
@@ -989,7 +1122,7 @@ function removeSessionStroke(i) {
 async function showWeakestVsBest(wi, bi) {
   const w = state.liveStrokes[wi], b = state.liveStrokes[bi];
   if (!w?.current || !b?.current) return;
-  await Promise.all([ensureFrames(w), ensureFrames(b)]);
+  if (!await loadStroke([w, b])) return;
   const c = w.current;
   c.vs = b.current;
   c.vsLabel = `their best ${SHOT_BY_ID[b.current.shot].name.toLowerCase()} this session (#${bi + 1})`;
@@ -997,8 +1130,6 @@ async function showWeakestVsBest(wi, bi) {
   state.current = c;
   await renderCurrent();
   renderLiveChips(wi);
-  const st = $('live-status');
-  if (st && state.live) { st.textContent = `Stroke ${wi + 1} vs best (#${bi + 1})`; st.className = 'pill ready'; }
   manageFrames();
   $('result').scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
@@ -1030,7 +1161,8 @@ $('sr-clear').addEventListener('click', (e) => {
 
 function stopLive() {
   stopReplay();
-  $('live-banner').hidden = true;
+  setFullscreen(false);
+  clearInterval(liveClock.timer);
   if (!state.live) { $('live').hidden = true; return; }
   state.live.stop();
   state.live = null;
@@ -1039,47 +1171,43 @@ function stopLive() {
   wakeLock = null;
 }
 
-function drawLiveOverlay({ kps, w, h, visible }) {
+function drawLiveOverlay({ t, kps, w, h, visible, heard = [] }) {
   const cv = $('live-overlay');
   if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
   const ctx = cv.getContext('2d');
   ctx.clearRect(0, 0, w, h);
-  const lw = Math.max(2, w / 220);
-  ctx.lineCap = 'round';
-  for (const [a, b] of A.EDGES) {
-    if (kps[a][2] < 0.25 || kps[b][2] < 0.25) continue;
-    const hit = (state.hand === 'L' ? [7, 9, 5] : [8, 10, 6]);
-    ctx.strokeStyle = 'rgba(0,0,0,0.5)'; ctx.lineWidth = lw + 3;
-    ctx.beginPath(); ctx.moveTo(kps[a][0], kps[a][1]); ctx.lineTo(kps[b][0], kps[b][1]); ctx.stroke();
-    ctx.strokeStyle = hit.includes(a) && hit.includes(b) ? '#e3f25a' : '#ffffff'; ctx.lineWidth = lw;
-    ctx.beginPath(); ctx.moveTo(kps[a][0], kps[a][1]); ctx.lineTo(kps[b][0], kps[b][1]); ctx.stroke();
-  }
-  // Hand path over the last 0.8 s, fading out, so the swing shape shows live.
-  const buf = state.live?.buffer || [];
-  const wi = state.hand === 'L' ? 9 : 10;
-  const tNow = buf.length ? buf[buf.length - 1].t : 0;
-  const trail = buf.filter((s) => s.t >= tNow - 0.8 && s.kps[wi][2] >= 0.2);
-  for (let k = 1; k < trail.length; k++) {
-    const age = (tNow - trail[k].t) / 0.8;
-    ctx.strokeStyle = `rgba(227, 242, 90, ${(0.9 * (1 - age)).toFixed(2)})`;
-    ctx.lineWidth = lw * (1.8 - age);
-    ctx.beginPath();
-    ctx.moveTo(trail[k - 1].kps[wi][0], trail[k - 1].kps[wi][1]);
-    ctx.lineTo(trail[k].kps[wi][0], trail[k].kps[wi][1]);
-    ctx.stroke();
-  }
-  const st = $('live-status');
+  const u = Math.max(w, h) / 200;
+  const r = tracker.update(t, kps, state.live?.config, w, h);
   const paused = !state.live?.detecting;
-  if (paused) { st.textContent = 'Detection paused'; st.className = 'pill'; }
-  else if (visible) { st.textContent = `Tracking · ready for ${state.shot === 'auto' ? 'any stroke' : `a ${SHOT_BY_ID[state.shot].name.toLowerCase()}`}`; st.className = 'pill ready'; }
-  else { st.textContent = 'Step into view: whole body in the frame'; st.className = 'pill warn'; }
-  const fps = state.live?.fpsEstimate;
-  $('live-fps').textContent = fps ? `${Math.round(fps)} fps` : '';
-  $('live-fps').hidden = !fps;
+  const hand = kps[state.hand === 'L' ? 9 : 10];
+  trace.add(t, hand[2] >= 0.2 ? [hand[0], hand[1]] : null, r, heard.map((x) => x.t));
+  if (visible) {
+    drawRing(ctx, kps, paused ? 'ready' : r.phase, u);
+    drawFigure(ctx, kps, state.hand, u);
+    drawRibbon(ctx, trace.shown(t), u);
+  }
+  // The last call dims while the next stroke is hit, and comes back if that
+  // turned out to be a practice swing.
+  if (r.phase === 'swing' && !paused) { guide.swing = t; $('live-call').classList.add('old'); stopReplay(); }
+  else if (guide.swing != null && Math.abs(t - guide.swing) > 2.5) { guide.swing = null; $('live-call').classList.remove('old'); }
+  setLiveState(paused ? 'Paused' : LIVE_WORDS[r.phase], r.phase === 'swing' && !paused);
+  // Say what is wrong with the picture only when it stays wrong for a moment.
+  const say = framing(kps, w, h, visible);
+  if (say !== guide.text) { guide.text = say; guide.since = t; }
+  const show = !!say && t - guide.since > 1;
+  $('live-guide').hidden = !show;
+  if (show) { if (replay.c) stopReplay(); $('live-guide-text').textContent = say; $('live-guide').classList.toggle('hint-only', visible); }
+}
+const LIVE_WORDS = { search: 'Looking for the player', ready: 'Ready', load: 'Getting set', swing: 'Swing', finish: 'Follow-through' };
+const guide = { text: null, since: 0, swing: null };
+function setLiveState(text, hot = false) {
+  const el = $('live-status');
+  if (el.textContent !== text) el.textContent = text;
+  el.classList.toggle('swing', hot);
 }
 
-function onLiveStroke({ stroke, bitmaps, width, height }) {
-  const entry = { full: stroke, bitmaps, width, height, createdAt: Date.now(), owner: state.live };
+function onLiveStroke({ stroke, bitmaps, width, height, heard }) {
+  const entry = { heardLive: heard, full: stroke, bitmaps, width, height, createdAt: Date.now(), owner: state.live };
   state.liveStrokes.push(entry);
   while (state.liveStrokes.length > SESSION_LIMITS.strokes) {
     const old = state.liveStrokes.shift();
@@ -1091,32 +1219,260 @@ function onLiveStroke({ stroke, bitmaps, width, height }) {
     state.liveTally[c.shot] = (state.liveTally[c.shot] || 0) + 1;
     entry.tallied = c.shot;
     renderTally();
-    showSwingBanner(c);
+    if ($('live').hidden) return;
+    showCall(c);
     startReplay(c);
   });
 }
 
-// ---------- live overlay: swing label, shot count, instant replay ----------
-let bannerTimer = null;
-function showSwingBanner(c) {
-  const b = $('live-banner');
-  const unsure = state.shot === 'auto' && !c.manualShot && !c.detected.sure;
-  $('lb-shot').textContent = `${SHOT_BY_ID[c.shot].name}${unsure ? '?' : ''}`;
-  $('lb-score').textContent = c.comparison ? `Match ${c.comparison.score}` : `${c.evaluation.onTarget}/${c.evaluation.rated} on target`;
-  const top = c.evaluation.tips[0];
-  $('lb-tip').textContent = top ? `Work on: ${METRICS[top.key].short.toLowerCase()}` : (c.evaluation.rated ? 'Nice one' : '');
-  b.hidden = false;
-  b.classList.remove('fade');
-  b.style.animation = 'none'; void b.offsetWidth; b.style.animation = ''; // replay the entrance
-  clearTimeout(bannerTimer);
-  bannerTimer = setTimeout(() => { b.classList.add('fade'); bannerTimer = setTimeout(() => { b.hidden = true; }, 600); }, 2600);
+// ---------- live: the call, readable from the baseline ----------
+function showCall(c) {
+  const box = $('live-call'), v = c ? verdict(c) : { kind: '', cue: 'Each stroke is called here a moment after the hit' };
+  guide.swing = null;
+  box.className = `live-call ${v.kind}`;
+  $('lc-shot').textContent = c ? callName(c) : 'Hit when ready';
+  $('lc-cue').textContent = v.cue;
+  fitCall();
 }
+// The shot's name as large as the space allows.
+function fitCall() {
+  const el = $('lc-shot'), box = $('live-call');
+  if (!box.clientWidth) return;
+  el.style.fontSize = '100px';
+  const range = document.createRange(); range.selectNodeContents(el);
+  const cs = getComputedStyle(box), room = box.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+  const max = Math.min(120, innerHeight * 0.26);
+  el.style.fontSize = `${Math.floor(Math.max(34, Math.min(max, (100 * room) / (range.getBoundingClientRect().width || room))))}px`;
+}
+new ResizeObserver(fitCall).observe($('live-call'));
+document.fonts?.addEventListener?.('loadingdone', fitCall);
 
 function renderTally() {
-  const entries = SHOTS.filter((s) => state.liveTally[s.id]).map((s) => `<span>${esc(s.short)}<b>${state.liveTally[s.id]}</b></span>`);
+  const entries = SHOTS.filter((s) => state.liveTally[s.id]).map((s) => `<span>${esc(s.name)}<b>${state.liveTally[s.id]}</b></span>`);
   $('live-tally').innerHTML = entries.join('');
   $('live-tally').hidden = !entries.length;
 }
+
+// ---------- live tracker ----------
+const tracker = new SwingTracker();
+const trace = new SwingTrace();
+const liveClock = { start: 0, timer: 0 };
+const FEED = 30; // strokes listed in the session sheet
+
+// ---------- live track of an uploaded clip ----------
+const track = { view: null, raf: 0, abort: null, audio: null, url: null, blob: null };
+
+// What the playback says about each stroke; read on every frame, so a
+// corrected shot type or a removed stroke shows at once.
+function trackStrokes() {
+  return state.liveStrokes.filter((e) => e.current?.evaluation).map((e) => ({ t: e.at, heard: e.heard, name: callName(e.current), ...verdict(e.current), speed: e.current.analysis.metrics.wristSpeed ?? 0 }));
+}
+
+async function openTrack() {
+  closeTrack();
+  const clip = state.clip;
+  if (!clip?.seqs?.length) return;
+  // Its own player: the other one is busy stepping to frames for the strokes.
+  const video = document.createElement('video');
+  video.playsInline = true; video.preload = 'auto'; video.src = clip.video.src;
+  await new Promise((res) => { video.onloadeddata = video.onerror = res; setTimeout(res, 6000); });
+  if (state.clip !== clip || !video.videoWidth) return;
+  document.fonts?.load?.('700 60px Barlow').catch(() => {});
+  track.view = new TrackView($('track-canvas'), {
+    video, timeScale: clip.timeScale, pose: poseTrack(clip.seqs), sound: clip.sound,
+    hand: state.hand, shot: state.shot, view: state.view, title: state.student || 'Practice', strokes: trackStrokes,
+  });
+  $('track').hidden = false;
+  $('track-scrub').max = String(track.view.duration);
+  $('track-speed').value = '1';
+  $('track-note').textContent = clip.sound
+    ? 'Each bar is a stroke: taller is a faster hand. Small ticks are other hits that were heard, such as the other player, a feed or a bounce. Saving records up to a minute from where you are.'
+    : 'Each bar is a stroke: taller is a faster hand. The time of each hit was read from the swing, because this clip has no usable ball sound. Saving records up to a minute from where you are.';
+  video.onplay = video.onpause = () => { $('track-play').textContent = video.paused ? 'Play' : 'Pause'; trackLoop(); };
+  video.onseeked = () => drawTrack();
+  const first = trackStrokes()[0];
+  video.currentTime = first ? Math.max(0, first.t - 1) * clip.timeScale : 0;
+  drawTrack();
+}
+function drawTrack() {
+  if (!track.view) return;
+  track.view.draw();
+  if (document.activeElement !== $('track-scrub') || !track.view.data.video.paused) $('track-scrub').value = String(track.view.time);
+}
+function trackLoop() {
+  cancelAnimationFrame(track.raf);
+  const step = () => {
+    if (!track.view) return;
+    drawTrack();
+    if (!track.view.data.video.paused) track.raf = requestAnimationFrame(step);
+  };
+  step();
+}
+function closeTrack() {
+  track.abort?.abort();
+  cancelAnimationFrame(track.raf);
+  if (track.view) { const v = track.view.data.video; v.pause(); v.onplay = v.onpause = v.onseeked = null; v.removeAttribute('src'); v.load(); }
+  track.audio?.ctx.close().catch(() => {});
+  if (track.url) URL.revokeObjectURL(track.url);
+  Object.assign(track, { view: null, abort: null, audio: null, url: null, blob: null });
+  $('track').hidden = true;
+  $('track-download').hidden = $('track-share').hidden = true;
+  trackFull(false);
+}
+function trackFull(on) {
+  $('track').classList.toggle('full', on);
+  document.body.classList.toggle('live-open', on);
+  $('track-full').textContent = on ? 'Exit full screen' : 'Full screen';
+  $('track-full').setAttribute('aria-pressed', String(on));
+}
+$('track-full').addEventListener('click', () => trackFull(!$('track').classList.contains('full')));
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && $('track').classList.contains('full')) trackFull(false); });
+$('track-play').addEventListener('click', () => {
+  const v = track.view?.data.video;
+  if (!v) return;
+  if (v.paused) v.play().catch((e) => showMessage($('analyze-message'), `Couldn't play the clip: ${e.message}`, 'error')); else v.pause();
+});
+$('track-scrub').addEventListener('input', (e) => {
+  const v = track.view?.data.video;
+  if (v) { v.pause(); v.currentTime = +e.target.value * track.view.data.timeScale; }
+});
+$('track-speed').addEventListener('change', (e) => { if (track.view) track.view.data.video.playbackRate = +e.target.value; });
+function trackJump(dir) {
+  if (!track.view) return;
+  const t = track.view.time, ts = trackStrokes().map((s) => s.t);
+  const to = dir > 0 ? ts.find((x) => x > t + 0.05) : ts.filter((x) => x < t - 0.05).pop();
+  if (to == null) return;
+  track.view.data.video.pause();
+  // Just after the hit, so the call for it is on screen.
+  track.view.data.video.currentTime = (to + 0.02) * track.view.data.timeScale;
+}
+$('track-prev').addEventListener('click', () => trackJump(-1));
+$('track-next').addEventListener('click', () => trackJump(1));
+$('track-open').addEventListener('click', () => {
+  if (!track.view) return;
+  const t = track.view.time;
+  let best = -1;
+  state.liveStrokes.forEach((e, i) => { if (best < 0 || Math.abs(e.at - t) < Math.abs(state.liveStrokes[best].at - t)) best = i; });
+  if (best < 0) return;
+  track.view.data.video.pause();
+  trackFull(false);
+  selectLiveStroke(best).then(() => $('result').scrollIntoView({ behavior: 'smooth', block: 'start' }));
+});
+$('track-save').addEventListener('click', async () => {
+  if (track.abort) { track.abort.abort(); return; }
+  if (!track.view) return;
+  const view = track.view, v = view.data.video, abort = track.abort = new AbortController();
+  const btn = $('track-save');
+  try {
+    // The clip's sound goes into the recording as well as to the speaker.
+    if (!track.audio) {
+      try {
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        const src = ctx.createMediaElementSource(v), out = ctx.createMediaStreamDestination();
+        src.connect(out); src.connect(ctx.destination);
+        track.audio = { ctx, stream: out.stream };
+      } catch { track.audio = null; }
+    }
+    await track.audio?.ctx.resume();
+    if (v.duration - v.currentTime < 1) v.currentTime = 0;
+    const blob = await recordTrack(view, { audio: track.audio?.stream, signal: abort.signal, onProgress: (p, len) => { btn.textContent = `Recording ${Math.round(p * len)} of ${Math.round(len)} s · Cancel`; } });
+    if (track.view !== view) return;
+    if (track.url) URL.revokeObjectURL(track.url);
+    track.url = URL.createObjectURL(blob);
+    const name = `live-track-${new Date().toISOString().slice(0, 10)}.${extFor(blob.type)}`;
+    track.blob = new File([blob], name, { type: blob.type });
+    $('track-download').href = track.url; $('track-download').download = name; $('track-download').hidden = false;
+    $('track-share').hidden = !navigator.canShare?.({ files: [track.blob] });
+  } catch (e) {
+    if (e.name !== 'AbortError') showMessage($('analyze-message'), `Couldn't record the video: ${e.message}`, 'error');
+  } finally {
+    if (track.abort === abort) track.abort = null;
+    btn.textContent = 'Save as video';
+  }
+});
+$('track-share').addEventListener('click', () => { if (track.blob) navigator.share({ files: [track.blob] }).catch(() => {}); });
+
+function startClock() {
+  liveClock.start = Date.now();
+  clearInterval(liveClock.timer);
+  liveClock.timer = setInterval(renderStats, 1000);
+  renderStats();
+}
+
+function renderStats() {
+  const strokes = state.liveStrokes.filter((e) => e.current).map((e) => ({
+    score: e.score ?? null, onTarget: e.onTarget || 0, rated: e.rated || 0, speed: e.current.analysis.metrics.wristSpeed ?? NaN, at: e.createdAt,
+  }));
+  const secs = liveClock.start ? (Date.now() - liveClock.start) / 1000 : 0;
+  const s = liveStats(strokes, secs);
+  // The pace counts only strokes hit since the camera was last started.
+  const pace = liveStats(strokes.filter((x) => x.at >= liveClock.start), secs).perMinute;
+  $('lt-count').textContent = s.count;
+  $('lt-count-word').textContent = s.count === 1 ? 'stroke' : 'strokes';
+  $('lt-avg-label').textContent = s.count && s.metric === 'checkpoints' ? 'On target' : 'Average match';
+  $('lt-avg').textContent = s.avg == null ? '–' : s.metric === 'match' ? s.avg : `${s.avg}%`;
+  $('lt-rate').textContent = pace == null ? '–' : pace;
+  $('lt-time').textContent = fmtClock(secs);
+  $('live-mic').textContent = !state.live ? '' : state.live.mic ? 'The microphone is listening for the hit. Nothing is recorded or sent.' : 'No microphone, so hits are found from the swing alone.';
+  const fps = state.live?.fpsEstimate;
+  $('live-fps').textContent = !fps ? '' : fps < 12 ? `This phone is following only ${Math.round(fps)} pictures a second, so fast swings may be missed. Uploading a clip works better.` : `Following ${Math.round(fps)} pictures a second.`;
+}
+
+// The session as a row of bars, oldest first (height: hand speed), and the
+// same strokes with words in the session sheet, newest first.
+function renderFeed() {
+  if ($('live').hidden) return;
+  const list = state.liveStrokes.map((e, i) => ({ e, i, c: e.current })).filter((x) => x.c?.evaluation);
+  const speed = (c) => c.analysis.metrics.wristSpeed ?? 0;
+  const top = Math.max(1, ...list.map((x) => speed(x.c)));
+  const run = $('lt-run');
+  run.innerHTML = list.map(({ c, i }) => {
+    const v = verdict(c);
+    return `<li class="${v.kind}"><button type="button" data-i="${i}" aria-label="Stroke ${i + 1}, ${esc(callName(c))}: ${esc(v.cue)}"><i style="height:${Math.round(18 + (82 * speed(c)) / top)}%"></i></button></li>`;
+  }).join('');
+  run.scrollLeft = run.scrollWidth;
+  const items = list.slice(-FEED).reverse().map(({ c, i }) => {
+    const v = verdict(c);
+    return `<li><button type="button" class="${v.kind}" data-i="${i}"><span><b>${esc(callName(c))}</b><small>${esc(v.cue)}</small></span><span class="lt-n">${i + 1}</span></button></li>`;
+  });
+  $('lt-feed').innerHTML = items.join('');
+  $('lt-empty').hidden = items.length > 0;
+  renderStats();
+}
+for (const id of ['lt-feed', 'lt-run']) $(id).addEventListener('click', (e) => {
+  const b = e.target.closest('[data-i]');
+  if (!b) return;
+  $('live-sheet').hidden = true;
+  setFullscreen(false);
+  selectLiveStroke(+b.dataset.i).then(() => $('result').scrollIntoView({ behavior: 'smooth', block: 'start' }));
+});
+function toggleSheet(open) {
+  $('live-sheet').hidden = !open;
+  $('live-session').setAttribute('aria-expanded', String(open));
+  if (open) { renderStats(); $('live-sheet-close').focus(); } else $('live-session').focus();
+}
+$('live-session').addEventListener('click', () => toggleSheet($('live-sheet').hidden));
+$('live-sheet-close').addEventListener('click', () => toggleSheet(false));
+
+// Fill the window, and the whole screen where the browser allows it (iPhones
+// don't let web pages do that, so there it fills the page).
+function setFullscreen(on) {
+  $('live').classList.toggle('full', on);
+  document.body.classList.toggle('live-open', on);
+  $('live-full').setAttribute('aria-label', on ? 'Leave full screen' : 'Full screen');
+  $('live-full').setAttribute('aria-pressed', String(on));
+  if (on) $('live').requestFullscreen?.().catch(() => {});
+  else if (document.fullscreenElement === $('live')) document.exitFullscreen().catch(() => {});
+}
+$('live-full').addEventListener('click', () => {
+  const on = !$('live').classList.contains('full');
+  prefs.liveFull = on; savePrefs();
+  setFullscreen(on);
+});
+document.addEventListener('fullscreenchange', () => { // left with Esc or the back gesture
+  if (!document.fullscreenElement && $('live').classList.contains('full')) setFullscreen(false);
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && $('live').classList.contains('full')) { if (!$('live-sheet').hidden) toggleSheet(false); else setFullscreen(false); } });
 
 // Loop the last stroke in slow motion in the corner of the live view.
 const replay = { raf: 0, c: null };
@@ -1128,7 +1484,6 @@ function startReplay(c) {
   const img0 = c.images[0];
   cv.width = Math.min(480, img0.width);
   cv.height = Math.round((cv.width * img0.height) / img0.width);
-  $('live-replay-cap').textContent = `Replay · ${SHOT_BY_ID[c.shot].short}`;
   box.hidden = false;
   const n = c.images.length, fps = c.stroke.fps * 0.4; // 0.4x speed
   const hit = c.analysis.hand === 'L' ? [[5, 7], [7, 9]] : [[6, 8], [8, 10]];
@@ -1139,18 +1494,19 @@ function startReplay(c) {
     const i = Math.floor(((Math.max(0, now - t0) / 1000) * fps) % (n + 8)); // short pause at the end
     const k = Math.min(i, n - 1, c.stroke.frames.length - 1);
     const ctx = cv.getContext('2d');
-    try { ctx.drawImage(c.images[k], 0, 0, cv.width, cv.height); } catch { ctx.fillStyle = '#0a1a28'; ctx.fillRect(0, 0, cv.width, cv.height); }
+    try { ctx.drawImage(c.images[k], 0, 0, cv.width, cv.height); } catch { ctx.fillStyle = '#0d3a63'; ctx.fillRect(0, 0, cv.width, cv.height); }
     const sx = cv.width / c.width;
     const kps = c.stroke.frames[k];
     ctx.lineCap = 'round';
     for (const [a, b] of A.EDGES) {
-      ctx.strokeStyle = hit.some(([x, y]) => (x === a && y === b) || (x === b && y === a)) ? '#e3f25a' : 'rgba(124, 208, 255, 0.95)';
+      ctx.strokeStyle = hit.some(([x, y]) => (x === a && y === b) || (x === b && y === a)) ? BALL : 'rgba(255, 255, 255, 0.9)';
       ctx.lineWidth = Math.max(2, cv.width / 140);
       ctx.beginPath(); ctx.moveTo(kps[a][0] * sx, kps[a][1] * sx); ctx.lineTo(kps[b][0] * sx, kps[b][1] * sx); ctx.stroke();
     }
-    if (Math.abs(k - c.analysis.events.contact) <= 1) {
-      ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(cv.width - 78, 6, 72, 20);
-      ctx.fillStyle = '#fff'; ctx.font = '600 12px Barlow, sans-serif'; ctx.fillText('CONTACT', cv.width - 70, 20);
+    if (Math.abs(k - c.analysis.events.contact) <= 1) { // a dot where the ball is met
+      const p = kps[c.analysis.hand === 'L' ? 9 : 10];
+      ctx.beginPath(); ctx.arc(p[0] * sx, p[1] * sx, cv.width / 34, 0, 2 * Math.PI);
+      ctx.fillStyle = '#fff'; ctx.fill(); ctx.lineWidth = cv.width / 110; ctx.strokeStyle = '#0d3a63'; ctx.stroke();
     }
     replay.raf = requestAnimationFrame(frame);
   };
@@ -1162,13 +1518,21 @@ function stopReplay() {
   $('live-replay-box').hidden = true;
 }
 
+// Read the video of the strokes about to be shown. The last result is still up
+// meanwhile, so it is locked: nothing gets saved or changed on the wrong
+// stroke. The latest stroke asked for wins; false when it isn't this one.
+let selecting = 0;
+async function loadStroke(list) {
+  const ask = ++selecting, box = $('result');
+  box.setAttribute('aria-busy', String(list.some((s) => !s.bitmaps && !s.packed && s.times)));
+  try { await Promise.all(list.map(ensureFrames)); } finally { if (ask === selecting) box.setAttribute('aria-busy', 'false'); }
+  return ask === selecting;
+}
+
 async function selectLiveStroke(i) {
   const s = state.liveStrokes[i];
   if (!s) return;
-  const reading = !s.bitmaps && !s.packed && s.times;
-  if (reading) setProgress('', 'Preparing frames…', 0.5);
-  await ensureFrames(s);
-  if (reading) hideProgress('');
+  if (!await loadStroke([s])) return;
   if (!s.current) s.current = buildCurrent(s.times ? 'clip' : 'live', s.full, s.bitmaps, s.width, s.height, { createdAt: s.createdAt, clipAt: s.at });
   s.current.liveIndex = i;
   s.current.vs = null; // back to the pro comparison
@@ -1176,8 +1540,6 @@ async function selectLiveStroke(i) {
   return renderCurrent().then(() => {
     manageFrames();
     renderLiveChips(i);
-    const st = $('live-status');
-    if (st) { st.textContent = `Stroke ${i + 1}: ${SHOT_BY_ID[s.current.shot].name}${s.score != null ? ` · match ${s.score}` : ''}`; st.className = 'pill ready'; }
   });
 }
 
@@ -1196,6 +1558,7 @@ $('live-flip').addEventListener('click', async () => {
   if (!state.live) return;
   try {
     await state.live.flip();
+    tracker.reset(); trace.reset();
     document.querySelector('.live-stage').classList.toggle('mirror', state.live.facing === 'user');
   } catch (e) { showMessage($('analyze-message'), `Couldn't switch camera: ${e.message}`, 'error'); }
 });
@@ -1203,7 +1566,7 @@ $('live-pause').addEventListener('click', (e) => {
   if (!state.live) return;
   state.live.detecting = !state.live.detecting;
   e.currentTarget.setAttribute('aria-pressed', String(!state.live.detecting));
-  e.currentTarget.textContent = state.live.detecting ? 'Pause detection' : 'Resume detection';
+  e.currentTarget.textContent = state.live.detecting ? 'Pause' : 'Resume';
 });
 document.addEventListener('visibilitychange', async () => {
   if (document.visibilityState === 'visible' && state.live && !wakeLock) {
@@ -1227,31 +1590,38 @@ const roundFrames = (frames) => frames.map((f) => f.map((p) => [Math.round(p[0] 
 $('save-session').addEventListener('click', async () => {
   const c = state.current;
   if (!c || c.source === 'demo') return;
-  const ref = c.refUsed;
-  const rec = {
-    id: store.newId('ses'), createdAt: Date.now(), student: state.student || 'Student', shot: c.shot,
-    hand: c.analysis.hand, view: state.view, source: c.source,
-    refId: ref?.id || null, refLabel: ref?.label || null,
-    score: c.comparison?.score ?? null, phases: c.comparison?.phases || null,
-    onTarget: c.evaluation.onTarget, rated: c.evaluation.rated,
-    metrics: c.analysis.metrics, tips: c.evaluation.tips.map((t) => t.text), strengths: c.evaluation.strengths.map((t) => t.text),
-    thumb: await contactThumb(c),
-    // The stroke itself, so it can be reopened frame by frame: the whole
-    // capture window (so the shot can still be changed), and its video.
-    manualShot: !!c.manualShot,
-    stroke: {
-      frames: roundFrames(c.full.stroke.frames), fps: c.full.stroke.fps, contact: c.full.stroke.contact,
-      width: c.width, height: c.height,
-    },
-    images: $('keep-video').checked && c.full.images?.length ? await bitmapsToBlobs(c.full.images) : [],
-  };
+  const btn = $('save-session'), ref = c.refUsed;
+  btn.disabled = true;
+  btn.textContent = 'Saving';
+  let done = false;
   try {
+    const rec = {
+      id: store.newId('ses'), createdAt: Date.now(), student: state.student || 'Student', shot: c.shot,
+      hand: c.analysis.hand, view: state.view, source: c.source,
+      refId: ref?.id || null, refLabel: ref?.label || null,
+      scoring: SCORING, score: c.comparison?.score ?? null, phases: c.comparison?.phases || null,
+      onTarget: c.evaluation.onTarget, rated: c.evaluation.rated,
+      fix: findings(c)[0]?.cue || null, metrics: c.analysis.metrics, tips: c.evaluation.tips.map((t) => t.text), strengths: c.evaluation.strengths.map((t) => t.text),
+      thumb: await contactThumb(c),
+      // The stroke itself, so it can be reopened frame by frame: the whole
+      // capture window (so the shot can still be changed), and its video.
+      manualShot: !!c.manualShot,
+      stroke: {
+        frames: roundFrames(c.full.stroke.frames), fps: c.full.stroke.fps, contact: c.full.stroke.contact,
+        width: c.width, height: c.height, ...(c.full.stroke.marks ? { marks: c.full.stroke.marks } : {}),
+      },
+      images: $('keep-video').checked && c.full.images?.length ? await bitmapsToBlobs(c.full.images) : [],
+    };
     await store.put('sessions', rec);
     store.requestPersistence();
     state.sessions.push(rec);
     refreshSetup();
-    showMessage($('analyze-message'), `Saved to ${rec.student}'s history.`, 'ok');
+    renderHistory(); // it may be on screen by now
+    done = true;
   } catch (e) { showMessage($('analyze-message'), `Couldn't save: ${e.message}`, 'error'); }
+  btn.textContent = done ? 'Saved' : 'Save to history';
+  btn.disabled = false;
+  setTimeout(() => { if (btn.textContent === 'Saved') btn.textContent = 'Save to history'; }, 2500);
 });
 
 if (prefs.keepVideo === false) $('keep-video').checked = false;
@@ -1644,14 +2014,17 @@ $('delete-all-refs').addEventListener('click', async (e) => {
 });
 
 function drawThumb(canvas, img, kps, w, h, hand) {
-  const W = canvas.width = 320, H = canvas.height = 240;
+  const W = canvas.width = 320, H = canvas.height = 320;
   const ctx = canvas.getContext('2d');
-  ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--stage').trim() || '#11273a';
+  ctx.fillStyle = '#17548c';
   ctx.fillRect(0, 0, W, H);
   let tf;
   if (img) {
-    const k = Math.min(W / img.width, H / img.height);
-    const dw = img.width * k, dh = img.height * k, ox = (W - dw) / 2, oy = (H - dh) / 2;
+    // Fill the square, centred on the player.
+    const k = Math.max(W / img.width, H / img.height);
+    const dw = img.width * k, dh = img.height * k;
+    const cx = ((kps[11][0] + kps[12][0]) / 2 / w) * dw;
+    const ox = Math.min(0, Math.max(W - dw, W / 2 - cx)), oy = (H - dh) / 2;
     ctx.drawImage(img, ox, oy, dw, dh);
     tf = (p) => [ox + (p[0] * dw) / w, oy + (p[1] * dh) / h];
   } else {
@@ -1664,40 +2037,60 @@ function drawThumb(canvas, img, kps, w, h, hand) {
   ctx.lineCap = 'round';
   for (const [a, b] of A.EDGES) {
     const pa = tf(kps[a]), pb = tf(kps[b]);
-    ctx.strokeStyle = hit.includes(a) && hit.includes(b) ? '#e3f25a' : '#7cd0ff';
-    ctx.lineWidth = 3;
+    ctx.strokeStyle = hit.includes(a) && hit.includes(b) ? BALL : '#ffffff';
+    ctx.lineWidth = hit.includes(a) && hit.includes(b) ? 7 : 4;
     ctx.beginPath(); ctx.moveTo(...pa); ctx.lineTo(...pb); ctx.stroke();
+  }
+  if (!img && kps[0][2] > 0.2) { // a head, so the outline reads as a person
+    const [a, b, c, d] = [5, 6, 11, 12].map((j) => tf(kps[j]));
+    ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.arc(...tf(kps[0]), 0.17 * Math.hypot((a[0] + b[0] - c[0] - d[0]) / 2, (a[1] + b[1] - c[1] - d[1]) / 2), 0, 2 * Math.PI); ctx.stroke();
   }
 }
 
 const libraryExpanded = new Set();
+let libraryShot = '';
+$('shot-filter').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-shot]');
+  if (b) { libraryShot = b.dataset.shot; renderLibrary(); }
+});
+
+// "Tennis-MoCap player B · Forehand · side-on" sits under its shot already.
+const refName = (r) => (r.starter ? r.label.split(' · ')[0] : r.label);
 
 async function renderLibrary() {
   const list = $('ref-list');
   if (!state.refs.length) {
-    list.innerHTML = '<p class="empty">No references yet. Add a pro clip above, or use "Save as pro reference" on any analyzed stroke.</p>';
-    $('delete-all-refs').hidden = true;
+    list.innerHTML = '<p class="empty">Nothing here yet. Add the ready-made strokes above, add your own clip below, or use "Add to pro library" on any stroke you film.</p>';
+    $('delete-all-refs').hidden = $('shot-filter').hidden = true;
+    $('starter').classList.remove('done');
+    $('starter-btn').textContent = 'Add these strokes';
     return;
   }
   $('delete-all-refs').hidden = false;
-  const SHOW = 8;
-  list.innerHTML = SHOTS.filter((s) => state.refs.some((r) => r.shot === s.id)).map((s) => {
-    const all = refsForShot(s.id);
+  const have = SHOTS.filter((s) => state.refs.some((r) => r.shot === s.id));
+  if (!have.some((s) => s.id === libraryShot)) libraryShot = '';
+  $('shot-filter').hidden = have.length < 2;
+  $('shot-filter').innerHTML = [{ id: '', name: 'All shots' }, ...have].map((s) => `<button type="button" class="chip" data-shot="${s.id}" aria-pressed="${s.id === libraryShot}">${esc(s.name)}</button>`).join('');
+  // Once the ready-made strokes are in, their box makes room for them.
+  $('starter').hidden = state.refs.some((r) => r.starter);
+  const SHOW = libraryShot ? 24 : matchMedia('(max-width: 719px)').matches ? 4 : 6;
+  list.innerHTML = have.filter((s) => !libraryShot || s.id === libraryShot).map((s) => {
+    // The angle in use first.
+    const all = refsForShot(s.id).sort((a, b) => (b.view === state.view) - (a.view === state.view));
     const shown = libraryExpanded.has(s.id) ? all : all.slice(0, SHOW);
     return `
     <section class="ref-group"><h2>${esc(s.name)} <span class="count">${all.length}</span></h2><div class="ref-cards">
       ${shown.map((r) => `
-        <article class="ref-card" data-id="${r.id}">
-          <canvas aria-label="Contact frame of ${esc(r.label)}"></canvas>
-          <div class="ref-card-body">
-            <div class="ref-card-title">${esc(r.label)}</div>
-            <div class="ref-card-meta">${r.hand === 'L' ? 'Left' : 'Right'}-handed · ${viewName(r.view)} · ${fmtDate(r.createdAt)}</div>
-            ${!r.images?.length || r.private || r.timingUnknown ? `<div class="ref-card-badges">${r.images?.length ? '' : `<span class="ref-card-badge" title="${r.id.startsWith('ref_pro_') || !r.width ? 'Made from keypoint data: there is no video for this reference.' : 'Saved without video frames.'}">Skeleton only</span>`}${r.private ? '<span class="ref-card-badge" title="Left out of exports and backups unless you choose to include it.">Private</span>' : ''}${r.timingUnknown ? '<span class="ref-card-badge" title="Slow-motion clip of unknown speed: swing time and hand speed are not compared.">Timing not rated</span>' : ''}</div>` : ''}
-            <div class="ref-card-actions">
-              <button type="button" class="btn btn-secondary btn-small" data-act="play">${r.images?.length ? 'Play' : 'Play skeleton'}</button>
-              <button type="button" class="btn btn-ghost btn-small" data-act="use">Use for ${esc(s.name.toLowerCase())}</button>
-              <button type="button" class="btn btn-danger btn-small" data-act="delete">Delete</button>
-            </div>
+        <article class="ref-card${prefs.refByShot?.[s.id] === r.id ? ' chosen' : ''}" data-id="${r.id}">
+          <button type="button" class="ref-card-play" data-act="play" aria-label="Play ${esc(r.label)}"><canvas aria-hidden="true"></canvas><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v16l13-8z"/></svg></button>
+          <div>
+            <div class="ref-card-title">${esc(refName(r))}</div>
+            <div class="ref-card-meta">${[`${{ side: 'Side-on', behind: 'From behind', front: 'From the front' }[r.view]}${r.hand === 'L' ? ', left-handed' : ''}`, r.private ? 'Private: left out of backups' : '', r.timingUnknown ? 'Speed not rated' : ''].filter(Boolean).join('. ')}</div>
+          </div>
+          <div class="ref-card-actions">
+            ${prefs.refByShot?.[s.id] === r.id ? '<button type="button" class="btn btn-small" data-act="unuse">Use all pros</button>' : '<button type="button" class="btn btn-small" data-act="use">Compare</button>'}
+            <button type="button" class="btn btn-danger btn-small" data-act="delete">Delete</button>
           </div>
         </article>`).join('')}
     </div>${all.length > shown.length ? `<button type="button" class="btn btn-ghost" data-expand="${s.id}">Show all ${all.length}</button>` : ''}</section>`;
@@ -1720,13 +2113,17 @@ $('ref-list').addEventListener('click', async (e) => {
   const r = state.refs.find((x) => x.id === id);
   if (btn.dataset.act === 'play') {
     await openRefPreview(r);
+  } else if (btn.dataset.act === 'unuse') {
+    prefs.refByShot = { ...(prefs.refByShot || {}), [r.shot]: BEST };
+    savePrefs(); rescoreSession({ redetect: false }); renderLibrary();
   } else if (btn.dataset.act === 'use') {
     // Make it the reference for its shot (works with auto-detect too).
     prefs.refByShot = { ...(prefs.refByShot || {}), [r.shot]: r.id };
     savePrefs();
     location.hash = '#analyze';
+    rescoreSession({ redetect: false });
     renderCurrent();
-    showMessage($('analyze-message'), `"${r.label}" is now the reference for every ${SHOT_BY_ID[r.shot].name.toLowerCase()}.`, 'ok');
+    showMessage($('analyze-message'), `Every ${SHOT_BY_ID[r.shot].name.toLowerCase()} is now compared with ${refName(r)} only. To go back to all the pros, change "Compare with" at the top.`, 'ok');
   } else if (btn.dataset.act === 'delete') {
     if (btn.dataset.confirm !== '1') {
       btn.dataset.confirm = '1';
@@ -1773,21 +2170,42 @@ function closeRefPreview() {
 }
 $('ref-preview-close').addEventListener('click', closeRefPreview);
 
+async function fetchStarter() {
+  const res = await fetch('library/starter.json', { cache: 'no-cache' });
+  if (!res.ok) throw new Error(`the file could not be loaded (${res.status})`);
+  return res.json();
+}
+
+// The first starter set had strokes that began mid-swing and angles that were
+// labelled wrongly. Replace it with the corrected set, leaving the coach's own
+// references alone. Nothing is removed until the new set is in.
+async function upgradeStarter() {
+  const old = state.refs.filter((r) => /^ref_(mocap|mvst)_/.test(r.id) && r.starter !== 2);
+  if (!old.length) return;
+  try {
+    const data = await fetchStarter(), ids = new Set(data.refs.map((r) => r.id));
+    await store.importAll(data);
+    for (const r of old) if (!ids.has(r.id)) await store.remove('refs', r.id);
+    refAnalyses.clear();
+    for (const r of old) if (Object.values(prefs.refByShot || {}).includes(r.id)) { prefs.refByShot[r.shot] = BEST; savePrefs(); }
+    await reloadData();
+    showMessage($('analyze-message'), `The ready-made pros were replaced with a corrected set: ${data.refs.length} complete strokes. Your own references weren't touched.`, 'ok');
+  } catch { /* offline: try again next time */ }
+}
+
 $('starter-btn').addEventListener('click', async (e) => {
   const btn = e.currentTarget;
   btn.disabled = true;
-  showMessage($('library-message'), 'Adding starter references…');
+  showMessage($('library-message'), 'Adding the strokes…');
   try {
-    const res = await fetch('library/starter.json', { cache: 'no-cache' });
-    if (!res.ok) throw new Error(`the file could not be loaded (${res.status})`);
-    const r = await store.importAll(await res.json());
+    const r = await store.importAll(await fetchStarter());
     await store.requestPersistence();
     await reloadData();
     refAnalyses.clear();
     renderLibrary();
-    showMessage($('library-message'), `Added ${r.refs} starter references. Strokes are now compared with the closest one for the shot and camera angle.`, 'ok');
+    showMessage($('library-message'), `Added ${r.refs} strokes by skilled players. The one that swings most like your student is shown next to each stroke.`, 'ok');
   } catch (err) {
-    showMessage($('library-message'), `Couldn't add the starter references: ${err.message}. Check the connection and try again.`, 'error');
+    showMessage($('library-message'), `Couldn't add the strokes: ${err.message}. Check the connection and try again.`, 'error');
   } finally { btn.disabled = false; }
 });
 
@@ -1827,16 +2245,16 @@ const thumbUrls = [];
 function sessionRow(s) {
   const shots = (s.groups || []).map((g) => {
     const name = SHOT_BY_ID[g.shot]?.short || g.shot;
-    const avg = g.avg == null ? '' : ` · ${g.metric === 'match' ? `avg ${g.avg}` : `${g.avg}% on target`}`;
-    const tr = g.trend ? ` (${g.trend.change > 0 ? '+' : ''}${g.trend.change} first to last)` : '';
-    return `${esc(name)} ${g.count}${avg}${tr}`;
-  }).join(' · ');
-  const len = s.duration ? ` · ${s.duration < 90 ? `${s.duration} s` : `${Math.round(s.duration / 60)} min`}` : '';
+    const avg = g.avg == null ? '' : `, ${g.metric === 'match' ? `match ${g.avg}` : `${g.avg}% on target`}`;
+    const tr = g.trend ? ` (${g.trend.change > 0 ? '+' : ''}${g.trend.change} through the session)` : '';
+    return `${g.count} ${esc(name)}${avg}${tr}`;
+  }).join('<br>');
+  const len = s.duration ? `, ${s.duration < 90 ? `${s.duration} s` : `${Math.round(s.duration / 60)} min`}` : '';
   return `<div class="history-row session-row" data-id="${s.id}">
     <div class="session-badge">${s.total}<small>strokes</small></div>
     <div class="history-main">
-      <div class="history-title">Session · ${esc(s.student)}</div>
-      <div class="history-meta">${fmtDate(s.createdAt)} · ${s.source === 'live' ? 'live camera' : 'clip'}${len}</div>
+      <div class="history-title">${esc(s.student)}, whole session</div>
+      <div class="history-meta">${fmtDate(s.createdAt)}, ${s.source === 'live' ? 'filmed live' : 'from a clip'}${len}</div>
       <div class="history-meta">${shots}</div>
     </div>
     <div class="history-actions"><button type="button" class="btn btn-danger btn-small" data-act="delete">Delete</button></div>
@@ -1857,12 +2275,12 @@ function renderProgress(student) {
     charts.innerHTML = '';
     return;
   }
-  const prog = progressByShot(state.sessions, student, SHOTS.map((x) => x.id));
-  $('progress-title').textContent = `Progress · ${student}`;
+  const prog = progressByShot(state.sessions, student, SHOTS.map((x) => x.id), SCORING);
+  $('progress-title').textContent = `${student}'s progress`;
   const n = new Set(prog.flatMap((p) => p.points.map((q) => q.id))).size;
   $('progress-note').textContent = !prog.length
     ? `No saved sessions for ${student} yet. Use "Save session" in the session review after a drill or a clip.`
-    : `Each point is one saved session: the average of that shot's strokes.${n < 2 ? ' Save another session to see a trend.' : ''} Hover or tap a point for details.`;
+    : `Each point is one saved session: the average of that shot's strokes.${n < 2 ? ' Save another session to see a trend.' : ''} Tap a point for details.${state.sessions.some((r) => r.kind === 'session' && r.student === student && !r.scoring) ? ' Sessions saved before version 13 were scored differently, so they are only in the list below.' : ''}`;
   charts.innerHTML = prog.map(progressChart).join('');
 }
 
@@ -1883,7 +2301,7 @@ function progressChart({ shot, metric, points }) {
   const last = points[points.length - 1];
   const lastLabel = `<text class="last" x="${x(last.t) + 8}" y="${y(last.value) + 4}">${last.value}${metric === 'match' ? '' : '%'}</text>`;
   const xLabels = `<text class="axis" x="${L}" y="${H - 6}">${fmtDay(t0)}</text>${t1 > t0 ? `<text class="axis" x="${W - R}" y="${H - 6}" text-anchor="end">${fmtDay(t1)}</text>` : ''}`;
-  return `<figure class="pchart"><h3>${esc(SHOT_BY_ID[shot]?.name || shot)} <span>· ${unit}</span></h3>
+  return `<figure class="pchart"><h3>${esc(SHOT_BY_ID[shot]?.name || shot)} <span>${unit}</span></h3>
     <svg viewBox="0 0 ${W} ${H}" role="group" aria-label="${esc(`${SHOT_BY_ID[shot]?.name || shot}, ${unit}, ${points.length} sessions`)}">${grid}${line}${dots}${lastLabel}${xLabels}</svg>
     <div class="pchart-tip" hidden></div></figure>`;
 }
@@ -1925,7 +2343,7 @@ function renderHistory() {
   const rows = state.sessions.filter((s) => !filter.value || s.student === filter.value).sort((a, b) => b.createdAt - a.createdAt);
   renderProgress(filter.value || (names.length === 1 ? names[0] : ''));
   if (!rows.length) {
-    $('history-list').innerHTML = '<p class="empty">Nothing saved yet. After analyzing a stroke, use "Save to history"; after a drill or a clip, use "Save session" in the session review.</p>';
+    $('history-list').innerHTML = '<p class="empty">Nothing saved yet. Use "Save to history" under a stroke, or "Save session" after a drill, and it will be here next time.</p>';
     return;
   }
   $('history-list').innerHTML = rows.map((s) => {
@@ -1937,8 +2355,8 @@ function renderHistory() {
       ${src ? `<img src="${src}" alt="">` : '<img alt="">'}
       <div class="history-score">${score}</div>
       <div class="history-main">
-        <div class="history-title">${esc(SHOT_BY_ID[s.shot]?.name || s.shot)} · ${esc(s.student)}</div>
-        <div class="history-meta">${fmtDate(s.createdAt)} · ${s.refLabel ? `vs ${esc(s.refLabel)}` : 'guide ranges'}${s.tips?.length ? ` · ${esc(s.tips[0])}` : ''}</div>
+        <div class="history-title">${esc(s.student)}, ${esc((SHOT_BY_ID[s.shot]?.name || s.shot).toLowerCase())}</div>
+        <div class="history-meta">${fmtDate(s.createdAt)}${s.fix || s.tips?.length ? `. Work on: ${esc(s.fix || s.tips[0])}` : ''}</div>
       </div>
       <div class="history-actions">
         ${s.stroke ? `<button type="button" class="btn btn-secondary btn-small" data-act="open">${s.images?.length ? 'Replay' : 'Replay skeleton'}</button>` : '<span class="history-meta" title="Saved before replay was available">Result only</span>'}
@@ -1997,10 +2415,10 @@ $('make-video').addEventListener('click', async () => {
   const day = new Date(c.createdAt || Date.now()).toLocaleDateString(undefined, { dateStyle: 'medium' });
   const data = {
     student: viewer.student, ref: viewer.ref, phases: viewer.phases,
-    title: `${student} · ${shotName}`,
-    subtitle: viewer.ref ? `Compared with ${viewer.ref.label} · ${day}` : `Checked against guide ranges · ${day}`,
+    title: `${student}, ${shotName.toLowerCase()}`,
+    subtitle: viewer.ref ? `Next to ${viewer.ref.label}, ${day}` : day,
     scoreText: cmp ? `Match ${cmp.score}` : ev.rated ? `${ev.onTarget}/${ev.rated} on target` : '',
-    scoreColor: cmp ? (cmp.score >= 75 ? '#2e8b57' : cmp.score >= 55 ? '#b7791f' : '#c0504d') : '#2f6f9f',
+    scoreColor: cmp ? (cmp.score >= 75 ? '#1a7443' : '#b5431c') : '#17548c',
     works: ev.strengths.map((t) => t.text), tips: ev.tips.map((t) => t.text), brand: brandText(),
   };
   const panel = $('video-panel'), canvas = $('video-canvas');
@@ -2054,16 +2472,15 @@ function buildReport() {
   if (!list.length) return null;
   const order = SHOTS.map((s) => s.id);
   const items = list.map((c) => {
-    const ref = refForShot(c.analysis, c.shot);
-    const res = A.evaluate(c.analysis.metrics, ref ? refAnalysis(ref).metrics : null, c.shot, 'the reference', state.view);
-    const cmp = ref ? A.compareStrokes(c.analysis, refAnalysis(ref)) : null;
+    const { ref, pinned } = refForShot(c.analysis, c.shot);
+    const { evaluation: res, comparison: cmp } = judge(c.analysis, c.shot, c.analysis.view, refAgainst(ref), { pinned });
     return { shot: c.shot, rows: res.rows, score: cmp?.score ?? null, onTarget: res.onTarget, rated: res.rated };
   });
   const student = (session ? state.student : list[0].student || state.student) || 'Student';
   const summary = summarizeSession(items, order);
   const findings = aggregateFindings(items, order);
-  const prog = progressByShot(state.sessions, student, order).filter((p) => summary.groups.some((g) => g.shot === p.shot)).slice(0, 2);
-  const nSessions = new Set(progressByShot(state.sessions, student, order).flatMap((p) => p.points.map((q) => q.id))).size;
+  const prog = progressByShot(state.sessions, student, order, SCORING).filter((p) => summary.groups.some((g) => g.shot === p.shot)).slice(0, 2);
+  const nSessions = new Set(progressByShot(state.sessions, student, order, SCORING).flatMap((p) => p.points.map((q) => q.id))).size;
   let when = list[0].createdAt || Date.now();
   const source = session ? (state.clip ? `clip, ${state.clip.duration < 90 ? `${Math.round(state.clip.duration)} s` : `${Math.round(state.clip.duration / 60)} min`}` : 'live camera') : list[0].source === 'history' ? 'saved stroke' : 'one stroke';
   if (list[0].source === 'history') when = list[0].createdAt;
@@ -2105,7 +2522,7 @@ function reportHtml(r) {
     </div>
     <section class="rp-progress"><h2>Progress</h2>${charts}</section>
     <section class="rp-notes-sec"><h2>Coach's notes</h2><div class="rp-notes" contenteditable="true" data-placeholder="Tap to add notes for the student or parents."></div></section>
-    <footer class="rp-foot">Measured from video with body tracking (Stroke Match). Average is the match score with the reference (0–100), or the share of checkpoints on target. Angles are estimates; hand speed is not racquet speed.</footer>`;
+    <footer class="rp-foot">Measured from video with body tracking (Stroke Match). Average is the match score (0–100) with skilled players filmed from the same angle, or the share of checkpoints on target. Angles are estimates; hand speed is not racquet speed.</footer>`;
 }
 
 function openReport() {
@@ -2134,7 +2551,7 @@ route();
 showDemo();
 // Re-render whichever tab is open once the saved data has loaded, so a page
 // opened straight on Library or History doesn't show them empty.
-reloadData().then(() => {
+reloadData().then(upgradeStarter).then(() => {
   if (!location.hash || location.hash === '#analyze') renderCurrent();
   else if (location.hash === '#library') renderLibrary();
   else if (location.hash === '#history') renderHistory();

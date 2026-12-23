@@ -129,6 +129,30 @@ export const METRICS = {
   },
 };
 
+// The same advice short enough to read from the baseline (live tracker).
+const CUES = {
+  loadKnee: { hi: 'Bend the knees more', lo: 'Stay a little taller' },
+  contactElbow: { hi: 'Relax the hitting arm', lo: 'Reach out to the ball' },
+  contactHeight: { hi: 'Let the ball drop a little', lo: 'Meet the ball higher' },
+  contactFront: { hi: 'Don\'t reach for the ball', lo: 'Hit further in front' },
+  finishHeight: { hi: 'Finish lower', lo: 'Finish higher' },
+  takeback: { hi: 'Shorter take-back', lo: 'Bigger take-back' },
+  shoulderTurn: { hi: 'Quieter shoulders', lo: 'Turn the shoulders more' },
+  trunkTilt: { hi: 'Stay more upright', lo: 'Lean into the ball' },
+  stance: { hi: 'Narrower stance', lo: 'Wider stance' },
+  swingTime: { hi: 'Speed up into the ball', lo: 'Don\'t rush the swing' },
+  wristSpeed: { hi: 'Swing easier', lo: 'Swing faster' },
+  tossArm: { hi: 'Tossing arm a little lower', lo: 'Keep the tossing arm up' },
+};
+const CUES_BY_SHOT = {
+  serve: { contactHeight: { lo: 'Reach up to the ball' }, contactElbow: { lo: 'Hit with a straight arm' } },
+  overhead: { contactHeight: { lo: 'Reach up to the ball' }, contactElbow: { lo: 'Hit with a straight arm' }, tossArm: { lo: 'Keep pointing at the ball' } },
+};
+export const cueFor = (key, shot, direction) => CUES_BY_SHOT[shot]?.[key]?.[direction] || CUES[key]?.[direction] || '';
+
+// Shot names for the live tracker: one-handed or two-handed is plain to see.
+export const CALLS = { backhand1: 'Backhand', backhand2: 'Backhand', fhVolley: 'Forehand volley', bhVolley: 'Backhand volley' };
+
 // pre/post: seconds of video kept before and after contact.
 // minSpeed: minimum hand speed (torso lengths/s) to count as a stroke.
 // prep: how the end of the preparation is found ('takeback' = hand furthest

@@ -1,7 +1,7 @@
 # Stroke Match
 
 A browser app for tennis coaches. Film a student with a phone, tablet or laptop camera, and
-compare each stroke with a pro reference, frame by frame. It covers forehands, both backhands,
+compare each stroke with how skilled players hit it, frame by frame. It covers forehands, both backhands,
 slice, serve, both volleys and overheads.
 
 Everything runs on the device. Video is never uploaded. The pose model runs in the browser
@@ -14,17 +14,22 @@ with TensorFlow.js.
   strokes, one per camera angle (see "Shot recognition" below). The comparison then uses the
   references for that shot. When the model isn't sure, the result says so and offers its two best
   guesses as one-tap fixes. Picking a shot yourself always overrides it.
-- **Live camera.** Point the camera at the student and start hitting. Each swing is detected
-  automatically and confirmed about 1.6 s later, once it's clear the movement was the hit and not
-  the preparation. A label pops up over the video (shot, score, main thing to work on), the hand's
-  path is drawn live, the last stroke loops in slow motion in a corner, and a running count of
-  strokes by type sits on the video. Every stroke of the session stays one tap away; any of them
-  can be discarded. A **Swing detection** setting (Strict / Normal / Sensitive) tunes how readily
-  movements count as strokes.
+- **Live tracker.** Point the camera at the student and start hitting. The picture fills the screen,
+  with a ring at the player's feet, the hitting arm picked out and the swing drawn as a ribbon that
+  widens with hand speed; it stays up for a few seconds with contact marked. Under the picture (beside
+  it when the phone is on its side) each stroke is called in letters readable from the baseline: the
+  shot, and one thing to work on, on green when it is on target and clay orange when it isn't. Every
+  stroke adds a bar to the session (taller: faster hand); tap one to open the full comparison.
+  **Session** opens the time, average, stroke types, list of strokes, camera switch and **Swing
+  detection** (Strict / Normal / Sensitive). The app says so when the player is out of the picture,
+  too small, or has their feet cut off. A stroke is called about 1.6 s after the hit, once it's clear
+  the movement was the hit and not the preparation. If the microphone is allowed, the sound of the
+  hit is used to time contact; nothing is recorded or sent. The ball, its speed, bounces and line
+  calls are not tracked.
 - **Session review.** After a few rallies, a feeding drill or a whole practice clip, the session
   review lists each shot with its stroke count, average score, and the best and weakest stroke. **Weakest vs best** plays
   the student's weakest stroke beside their own best one, with coaching points, so they can see the
-  difference straight away. Scores are match scores with your references; a shot with no reference
+  difference straight away. Scores are match scores; a shot with nothing to compare with
   is ranked by checkpoints on target. Each shot also shows its **trend** (the first 10 strokes
   against the last 10, or the first and last half of a shorter session) and its **best run** of
   good strokes in a row (75 or more). **Every stroke** lists the whole session (shot, time and
@@ -39,6 +44,9 @@ with TensorFlow.js.
   supported. Mark the speed so timing and hand-speed numbers are correct. A swing only has to
   reach part of the speed of the fastest swing within 10 s of it, so one hard serve doesn't hide
   softer volleys minutes away.
+- **The clip, tracked.** An uploaded clip plays back with the same ring, ribbon and calls as the
+  live tracker, over a line of the whole clip with a bar for each stroke. When the clip has usable
+  sound, small ticks show other hits that were heard. **Save as video** records up to a minute of it.
 - **Long clips** (over 30 seconds) are tracked in two passes so they don't take forever. First the
   fast pose model scans the whole clip at 12 frames a second to find the swings. Then the accurate
   model measures only a short window around each swing at full frame rate: 1.1 s before contact,
@@ -47,32 +55,40 @@ with TensorFlow.js.
   On a synthetic 100-second practice set the scan found all 21 strokes. The accurate model then
   ran on about half the frames, and contact and shot type came out the same as one full pass.
   Reference clips in the Pro library are tracked frame by frame and can be up to 10 minutes.
-- **Starter references.** One tap adds 94 skilled-player strokes (skeletons only) for every shot
+- **Starter references.** One tap adds 100 skilled-player strokes (skeletons only) for every shot
   except slice, side-on, from behind and from the front, built from two openly licensed research
-  datasets (see "Data" below).
+  datasets (see "Data" below). The first edition had strokes that began mid-swing; the app replaces
+  it with the corrected one by itself and leaves your own references alone.
 - **Pro library.** Add reference strokes from pro footage you have the right to use, or your own
-  demonstrations. "Save as pro reference" turns any analyzed stroke into a reference. **Play** on a library card shows the reference on its own, as full video frames when it was
+  demonstrations. "Add to pro library" turns any analyzed stroke into a reference. **Play** on a library card shows the reference on its own, as full video frames when it was
   imported from a clip, with a **Skeleton on/off** toggle (also in the comparison). References made
   from keypoint files or the starter set have no video and are marked "Skeleton only".
 - **Bulk import.** Choose a whole folder (desktop) or several clips at once (phones too). Each clip
   gives one reference, its strongest stroke. With Auto-detect, folder or file names such as
   `forehand`, `backhand2hands`, `backhand_slice`, `volley`, `serve` or `smash` set the shot;
   otherwise it's detected from the swing.
-- **Closest match.** When a shot has several references, each stroke is compared with all of them
-  (same camera angle where possible) and scored against the most similar one.
-- **Comparison.**
-  - The two strokes are lined up phase by phase (preparation or trophy, contact, finish), so a
-    slower student swing still matches the pro's at each phase.
-  - You get a 0–100 match score with a score for each phase.
-  - Side-by-side video with skeletons, or both skeletons overlaid.
-  - **What's working:** up to two checkpoints that are on target, so there is something to keep
-    as well as something to fix.
-  - Up to three coaching points, plus a checkpoint table: knee bend, elbow at contact, contact
-    height, contact in front, finish height, take-back, shoulder rotation, trunk lean, stance,
-    swing time, hand speed, and the tossing arm on serves. With a front or behind camera, the
-    angle-dependent ones (elbow and knee angles, contact in front, trunk lean, take-back) are left
-    out because a single camera can't measure them from there.
-- **Without a reference,** the same checkpoints are checked against rough guide ranges for each
+- **Comparison with the pros.** A stroke is held against how a group of skilled players hit that
+  shot from that camera angle (`js/proranges.js`), not against one of them, because pros differ from
+  each other too. Something only counts as a fault when it is clearly outside what they do.
+  - **Work on this first:** one cue in a few words, and a button that shows the moment. Up to three
+    more follow, and up to two things that are already good.
+  - **Three moments:** take-back, contact and finish as pictures, with the pros' position drawn on
+    the student's own body and what is clearly different picked out.
+  - Side-by-side playback, lined up phase by phase, with both players the same size and facing the
+    same way, or one drawn over the other. The player shown is the one who swings most like the
+    student from the same angle; one with video is preferred when it is nearly as close.
+  - A 0–100 match score: half from the direction of each arm, leg and the trunk at four key moments,
+    half from the measured checkpoints.
+  - All the measurements, folded away: knee bend, elbow at contact, contact height, contact in
+    front, finish height, take-back, shoulder rotation, trunk lean, stance, swing time, hand speed,
+    and the tossing arm on serves. From behind or in front, the ones a single camera can't measure
+    from there are left out.
+  - **Compare with** (or **Compare** on a library card) scores against one player instead. A player
+    filmed from another angle is shown but never scored against.
+  - **Wrong moment?** moves take-back, contact or finish a frame at a time; everything is judged
+    again, and the change is saved with the stroke.
+- **When there are no pros for a shot** (slice, for now), it is compared with your own reference.
+  Without one, the same checkpoints are checked against rough guide ranges for each
   shot.
 - **Coach video.** **Coach video** under a result records an 18–25 second clip to send to the
   student: a title card, the stroke at real speed, again at quarter speed with a pause at contact
@@ -90,9 +106,8 @@ with TensorFlow.js.
   **Replay** in History reopens it frame by frame with the comparison. Saved sessions appear
   there too. Choose a student to see a **Progress** chart for each shot: one point per saved
   session (its average score), oldest to newest, so you can show the student how they are
-  improving.
-- **Export and back up.** **Export library and history** (in the Pro library and on the History
-  page) saves everything to one JSON file. Keep it as a backup, or use **Import a backup** to move
+  improving. Sessions saved before version 13 were scored differently and are left off the chart.
+- **Export and back up.** **Back up** (on the History page, or in the Pro library) saves everything to one JSON file. Keep it as a backup, or use **Import a backup** to move
   it to another device or share it with another coach.
 
 ## Shot recognition
@@ -101,13 +116,13 @@ The shot type is recognised by three small networks in `js/shotmodel.js`, one pe
 trained on real strokes (`tools/training` rebuilds them). Measured on players left out of
 training (6-fold, players never mixed between training and testing):
 
-| Camera angle | Strokes | Right overall | Right when confident (≥ 70%) | Weakest shots |
-| --- | --- | --- | --- | --- |
-| Side-on | 971 from 24 players | 83.5% | 87% (90% of strokes) | one-handed backhand 48%, serve 70% |
-| Behind | 967 from 24 players | 83.1% | 87% (89% of strokes) | one-handed backhand 52%, serve 74% |
-| Front | 1,989 from 60 players | 66.1% | 73% (76% of strokes) | slice 38%, one-handed backhand 38%, serve 57% |
+| Camera angle | Strokes | Right overall | Weakest shots |
+| --- | --- | --- | --- |
+| Side-on | 886 from 24 players | 85.6% | one-handed backhand 41%, serve 72% |
+| Behind | 696 from 24 players | 86.5% | one-handed backhand 52%, overhead 68% |
+| Front | 1,989 from 60 players | 66.1% | slice 38%, one-handed backhand 38%, serve 57% |
 
-The hand-written rules used before got 39–46% right on the same strokes.
+The hand-written rules used before got 55% right side-on and 30% from behind on the same strokes.
 
 End to end on THETIS beginners p10–p20, who were kept out of training entirely (front camera, no
 ball, 17 fps): a stroke was found in 79% of clips, the shot was right 55% of the time, and 68% when
@@ -119,6 +134,27 @@ What the numbers don't cover: none of the test footage is your own (your camera,
 ball). Slice has no side-on or behind training data at all, and one-handed backhands come from only
 a few players. When a stroke is misread, the one-tap fix or the shot chips correct it.
 
+## How good is the comparison?
+
+Checked on 235 strokes by skilled players, each compared with ranges made without that player, with
+faults put in on purpose. The old way scored against the closest single reference.
+
+| | Old | Now |
+| --- | --- | --- |
+| Skilled player the app hasn't seen (median score) | 76 | 84 |
+| Points lost: arms 0.1 s late | 1.5 | 16.3 |
+| Points lost: contact clearly too low | 0.9 | 7.0 |
+| Points lost: no knee bend | 0.6 | 4.9 |
+| Points lost: elbow 30° more bent | 0.7 | 3.0 |
+| Points lost: half the take-back | 2.7 | 3.4 |
+| Points lost: no follow-through | 1.3 | 1.4 |
+| Points lost: all six together | 7.8 | 23.4 |
+
+Two limits: a missing follow-through hardly changes the score, and less skilled players in the data
+score a median of 82, so the number doesn't rank a good amateur against a pro. Use it to follow one
+student over time, and the cue and pictures for coaching. Scored as another shot, the same strokes
+get a median of 50.
+
 ## Data
 
 | Source | What's used | Licence |
@@ -129,7 +165,7 @@ a few players. When a stroke is misread, the one-tap fix or the shot chips corre
 
 The starter references use only Tennis-MoCap (high-performance players) and MvST (trained
 players). THETIS references can be built with `tools/training` and imported by hand. Because they
-derive from Tennis-MoCap, `js/shotmodel.js` and `library/starter.json` are CC BY-SA 3.0. See
+derive from Tennis-MoCap, `js/shotmodel.js`, `js/proranges.js` and `library/starter.json` are CC BY-SA 3.0. See
 `NOTICE.md`.
 
 ## Your own reference clips
@@ -216,12 +252,12 @@ the arms swap places, so contact can't be found), the Roland-Garros backhands (o
 isn't recorded), and any player with fewer than 3 clips of a shot. Each pair folder has the same
 hitting hand and backhand type; Nadal is left-handed. Importing again replaces them.
 
-To compare with one player, tap **Use for forehand** (or the shot shown) on the reference in
+To compare with one player, tap **Compare** on the reference in
 **Pro library**. Things to know:
 
 - The broadcast camera is behind and above the court, so they are **from behind** references and
-  "Closest match" only uses them for students filmed from behind. Side-on, pick one by hand; it is
-  marked "different angle" and the score means little.
+  they are only shown next to students filmed from behind. Side-on, pick one by hand; it is shown but
+  not scored against.
 - They are skeletons only (no video frames), about one second around the hit, so the take-back
   can start before the clip does, and averaging softens the most extreme positions a little.
 - Joints are relative to the player's hips, so stepping in to the ball doesn't show.
@@ -236,7 +272,8 @@ To compare with one player, tap **Use for forehand** (or the shot shown) on the 
 - Use a tripod or a fence clip. A moving camera hurts the measurements.
 - Use good light and a high frame rate. 60 fps live, or slow-motion clips, give the cleanest
   contact frames.
-- If the detected contact frame is off, nudge it with the ◀ ▶ buttons under the viewer.
+- If take-back, contact or finish is caught a little off, move it with **Wrong moment?** under the
+  playback.
 
 ## Running it
 
@@ -278,10 +315,16 @@ generated strokes. They need Node 22 or later.
 | `js/session.js` | Session review: picks each shot's best and weakest stroke, and decides which strokes keep their video frames. |
 | `js/longclip.js` | Plans the two passes for long clips: scan settings, the window measured around each swing, matching scan hits to measured strokes, and the time-left estimate. |
 | `js/capture.js` | Steps through clips frame by frame. The live camera loop keeps a 5.5-second buffer and confirms each stroke 1.6 s after its hand-speed peak, so a hit that follows the preparation replaces it. |
+| `js/compare.js`, `js/proranges.js` | Comparison with the pros: the direction of each limb at four moments against the pros' range, the match score, and the pros' position redrawn on the student's body. The ranges are made by `tools/training/ranges.mjs`. |
+| `js/moments.js` | The three pictures: take-back, contact and finish. |
+| `js/tracker.js` | What the player is doing right now, live, and what is wrong with the framing. |
+| `js/swingdraw.js` | The ring, figure and swing ribbon drawn over the player, live and on clips. |
+| `js/trackview.js` | Tracked playback of a clip, and recording it. |
+| `js/sound.js` | Finds the sound of a ball being hit, in a clip or from the microphone. |
 | `js/shotmodel.js` | The trained shot recognisers (one per camera angle) and their measured accuracy. |
 | `library/starter.json` | The built-in starter references. |
 | `js/prokeypoints.js` | Turns pro keypoint CSV files (kept outside the repo) into player-named references. `tools/pro-keypoints.mjs` does the same from the command line. |
-| `js/analysis.js` | Cleans the tracks: fixes left/right swaps, fills gaps, smooths and resamples. Also finds strokes, events and metrics, and handles alignment and scoring. Pure functions, unit-tested in Node. |
+| `js/analysis.js` | Cleans the tracks: fixes left/right swaps, fills gaps, smooths and resamples. Also finds strokes, events and metrics, and rates the checkpoints. Pure functions, unit-tested in Node. |
 | `js/shots.js` | Shot definitions, checkpoint metrics, guide ranges and coaching copy. Edit this file to tune targets or wording. |
 | `js/viewer.js` | Synced side-by-side and overlay playback. |
 | `js/store.js` | IndexedDB storage for references and history, in this browser only. |
@@ -295,11 +338,11 @@ The measurements are 2D, taken from one camera:
   is close to noise and used to flip with a frame's change in contact, mirroring the comparison
   and moving the end of preparation to the wrong end of the swing. For these angles the app
   compares where the hand is, relative to the hips, in the 0.4 s after contact with the 0.4 s
-  before it (take-back side to follow-through side). When that travel is under 0.4 torso lengths,
+  before it (take-back side to follow-through side). When that travel is under 0.4 torso lengths
+  (0.6 for serves and overheads),
   it uses the body instead: forehands, serves and overheads swing from the hitting side across,
   backhands the other way, and the hip line shows which side is which. On the behind and front
-  starter strokes, moving contact by up to 3 frames used to change the direction on 20 of 59
-  strokes and now changes none. The shot recogniser keeps the side-on reading for its inputs, so
+  starter strokes, moving contact by up to 3 frames changes the direction on none. The shot recogniser keeps the side-on reading for its inputs, so
   its models and the accuracies above are unchanged.
 - The end of the take-back is the hand furthest back along that swing direction. From behind or
   in front, a full unit turn can take the shoulders past side-on and put the racquet on the
@@ -308,19 +351,19 @@ The measurements are 2D, taken from one camera:
   length across the picture, the app uses the frame in the second before contact where the hand is
   furthest from where it meets the ball. On a real student forehand filmed from behind this moved
   the take-back from 1 frame to 12 frames before contact (swing time 0.03 s to 0.40 s, matching the
-  video); none of the starter strokes changes. When the hand doesn't travel that far, the take-back
-  went mostly towards or away from the camera and its end can't be seen, so **forward swing time**
-  is left out rather than shown as an impossible 0.1 s (12 of the 41 starter strokes from behind or
-  in front, and the Federer and Djokovic/Sock forehand averages). Side-on always shows it.
+  video). When the hand doesn't travel that far, the take-back went mostly towards or away from the
+  camera and its end can't be seen, so **forward swing time** is left out rather than shown as an
+  impossible 0.1 s (1 of the 45 starter groundstrokes and volleys from behind or in front). The
+  take-back picture is then taken 0.25 s before contact, the shortest forward swing there is. Side-on always shows it.
 - Left-handers are compared hitting arm to hitting arm.
 - Angle-dependent numbers (contact in front, shoulder rotation, trunk lean) only mean something
-  against a reference filmed from the same angle.
+  against players filmed from the same angle.
 
 ## Limitations
 
 - **One player in frame.** The model tracks the most prominent person, so keep other players out
   of the shot.
-- **Shot recognition is roughly 83% right side-on or from behind, 66% from the front**, on players
+- **Shot recognition is roughly 86% right side-on or from behind, 66% from the front**, on players
   it wasn't trained on (see above). It needs the whole body in view. Slice and one-handed
   backhand are the least reliable calls. If it guesses wrong, pick the shot by hand.
 - **A preparation movement can still count as a stroke** when it is much faster than the hit
@@ -329,8 +372,11 @@ The measurements are 2D, taken from one camera:
   clearly seen, for example knees out of frame.
 - **The racquet isn't tracked.** Contact is estimated from the hand-speed peak, and you can
   correct it by hand.
-- **Rough targets.** Guide ranges are rough coaching targets, not research norms. A reference clip
-  is the real benchmark.
+- **Few pros behind some ranges.** One-handed backhands side-on come from 2 players, and there are
+  none for slice, which falls back on rough guide ranges. The result says how many it compared with.
+- **Not tested on your court yet.** The live tracker was checked with recorded movement, and hit
+  detection was tuned on synthetic sound. Some phones' clips (.mov on iPhone) may not give the
+  browser their sound; hits are then timed from the swing.
 - **Device speed.** Older phones may track at 10–15 fps live. Recording a slow-motion clip and
   uploading it gives more accurate results.
 

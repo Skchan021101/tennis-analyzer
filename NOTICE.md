@@ -12,7 +12,7 @@
 - **Tennis-MoCap** (https://github.com/jdpulgarin/Tennis-MoCap): 3D motion capture of 17
   players, 6 strokes. Pulgarin-Giraldo J.D. et al., "A Similarity Indicator for Differentiating
   Kinematic Performance Between Qualified Tennis Players", LNCS 10125, 2017. Licensed
-  **CC BY-SA 3.0**. `js/shotmodel.js` and the reference libraries built from it are derived
+  **CC BY-SA 3.0**. `js/shotmodel.js`, `js/proranges.js` and the reference libraries built from it are derived
   works and are shared under CC BY-SA 3.0 as well.
 - **MvST** (https://github.com/iasror/DatasetMvST): MediaPipe skeletons of forehands and
   backhands filmed side-on and from behind. Asror I., Abdurohman M., Erfianto B., Rizal A.
