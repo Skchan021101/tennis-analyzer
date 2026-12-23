@@ -333,7 +333,7 @@ export function cutStroke(seq, contact, shot) {
 }
 
 // ---------- canonical pose ----------
-function canonIndices(hand) {
+export function canonIndices(hand) {
   return hand === 'L'
     ? { hitSho: 5, hitElb: 7, hitWri: 9, offSho: 6, offElb: 8, offWri: 10, hitHip: 11, hitKnee: 13, hitAnk: 15, offHip: 12, offKnee: 14, offAnk: 16 }
     : { hitSho: 6, hitElb: 8, hitWri: 10, offSho: 5, offElb: 7, offWri: 9, hitHip: 12, hitKnee: 14, hitAnk: 16, offHip: 11, offKnee: 13, offAnk: 15 };

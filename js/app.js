@@ -3,7 +3,7 @@ import * as A from './analysis.js';
 import { createEstimator } from './pose.js';
 import { openVideo, processClip, extractFrames, MAX_CLIP_SECONDS, MAX_CLIP_TEXT, bitmapsToBlobs, blobsToBitmaps, LiveSession } from './capture.js';
 import * as store from './store.js';
-import { StrokeViewer } from './viewer.js';
+import { StrokeViewer, SIDE_COLORS } from './viewer.js';
 import { makeDemoSamples, DEMO_SIZE } from './demo.js';
 import { isKeypointCsv, refsFromKeypointFiles, clipTiming, TIMING_KEYS } from './prokeypoints.js';
 import { summarizeSession, planFrames, SESSION_LIMITS, sessionRecord, progressByShot, SCORING } from './session.js';
@@ -11,13 +11,13 @@ import { videoSupported, recordCoachVideo, extFor } from './coachvideo.js';
 import { aggregateFindings } from './report.js';
 import { decodeSound, matchHits } from './sound.js';
 import { MOMENTS, CLEAR, proRange, compareShape, matchScore, describeDiff, rangeShape, strokeShape } from './compare.js';
-import { drawMoment, reach } from './moments.js';
-import { SwingTrace, drawFigure, drawRibbon, drawRing, BALL } from './swingdraw.js';
+import { drawMoment, drawMomentPhoto, reach } from './moments.js';
+import { SwingTrace, drawFigure, drawRibbon, drawRing, BALL, courtBackdrop } from './swingdraw.js';
 import { TrackView, poseTrack, recordTrack } from './trackview.js';
 import { SwingTracker, liveStats, framing } from './tracker.js';
 import { LONG_CLIP, MAX_CLIP, SCAN, SCAN_RATE, MEASURE_FPS, strokeSpan, planWindows, confirmStrokes, secondsLeft, fmtLeft, measureGuess, jobShare } from './longclip.js';
 
-const APP_VERSION = 'Version 13';
+const APP_VERSION = 'Version 14';
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const viewName = (id) => VIEWS.find((v) => v.id === id)?.name || id;
@@ -154,13 +154,14 @@ function candidateRefs(shot) {
   return same.length ? same : refs;
 }
 
-// The reference that moves most like this stroke. Real video is easier to
-// learn from than a stick figure, so it wins when it is nearly as close.
+// The reference that moves most like this stroke. A real person is easier to
+// learn from than a stick figure, so players on video always come first. This
+// only picks who is shown: the stroke is still held against all the pros.
 function closestRef(analysis, shot) {
   let best = null;
   for (const ref of candidateRefs(shot)) {
     const cmp = compareShape(analysis, { ref: refAnalysis(ref), spread: proRange(shot, state.view) });
-    const v = (cmp?.score ?? -1) + (ref.images?.length ? 8 : 0);
+    const v = (cmp?.score ?? -1) + (ref.images?.length ? 1000 : 0);
     if (!best || v > best.v) best = { ref, v };
   }
   return best?.ref || null;
@@ -457,6 +458,7 @@ async function renderCurrent() {
   // The score stays small: it is for following progress, not the lesson.
   const box = $('score-ring');
   box.hidden = !cmp && !evalRes.rated;
+  box.style.setProperty('--share', String(cmp ? cmp.score / 100 : evalRes.rated ? evalRes.onTarget / evalRes.rated : 0));
   $('score-num').textContent = cmp ? String(cmp.score) : `${evalRes.onTarget}/${evalRes.rated}`;
   $('score-label').textContent = !cmp ? 'measurements on target' : c.vs ? 'match with their best' : res.withPros ? 'match with the pros' : isDemo ? 'match with the example' : 'match with this player';
   const auto = !isDemo && state.shot === 'auto' && !c.manualShot; // not after a manual fix or for a saved stroke
@@ -495,7 +497,8 @@ async function renderCurrent() {
   $('tips').innerHTML = list.slice(1, 4).map((t) => `<li><button type="button" data-moment="${t.moment}"><b>${esc(t.cue)}</b><small>${esc(t.why)}</small></button></li>`).join('');
   $('works-box').hidden = !evalRes.strengths.length;
   $('works').innerHTML = evalRes.strengths.map((t) => `<li><div class="plain"><b>${esc(METRICS[t.key].label)}</b><small>${esc(t.plain)}</small></div></li>`).join('');
-  renderMoments(c, res, cfg);
+  momentsShown = [c, res, cfg, studentSide, refData];
+  renderMoments(...momentsShown);
 
   // Checkpoints
   $('target-col').textContent = res.withPros ? 'Pros' : cmp ? (c.vs ? 'Best' : 'Player') : 'Guide';
@@ -522,25 +525,60 @@ async function renderCurrent() {
 }
 
 // Take-back, contact and finish as pictures: the student over the shadow of
-// the pros' position, with what is clearly off picked out.
-function renderMoments(c, res, cfg) {
+// the pros' position, or the student's real picture above the one of the
+// player they are compared with. What is clearly off is picked out.
+let momentsShown = null;
+function renderMoments(c, res, cfg, student, ref) {
   const an = c.analysis, ids = ['prep', 'contact', 'finish'];
   const shapes = Object.fromEntries(ids.map((id) => [id, res.target?.[id] || null]));
-  const box = reach(an, shapes);
   const diffs = (res.comparison?.diffs || []).filter((d) => d.z >= CLEAR);
+  const offAt = (id) => new Set(diffs.filter((d) => d.moment === id).map((d) => d.part));
+  const mine = !!student.images?.length, theirs = !!ref?.images?.length;
+  // Real pictures by themselves when both players have them, until the coach chooses.
+  const photos = (mine || theirs) && (prefs.moments ? prefs.moments === 'photo' : mine && theirs);
+  $('moments-mode').hidden = !mine && !theirs;
+  for (const b of $('moments-mode').children) b.setAttribute('aria-pressed', String((b.dataset.pictures === 'photo') === photos));
+  $('moments-tip').hidden = c.source === 'demo' || !ref || theirs;
+  const sides = photos ? [student, ref].filter(Boolean) : [];
+  const names = [student.label || 'Student', ref?.label || ''];
   $('moment-row').innerHTML = ids.map((id, i) => {
-    const mine = diffs.filter((d) => d.moment === id), judged = res.comparison?.phases[id] != null;
+    const off = diffs.filter((d) => d.moment === id), judged = res.comparison?.phases[id] != null;
     // The advice for this moment, so the picture never contradicts it.
     const cue = findings(c).find((t) => t.moment === id)?.cue;
-    const text = cue || (mine.length ? describeDiff(mine[0], an.view) : judged ? (res.withPros ? 'Like the pros' : 'Matches') : 'Not judged');
-    return `<button type="button" class="moment ${cue || mine.length ? 'work' : judged ? 'good' : 'none'}" data-moment="${id}"><canvas width="360" height="480"></canvas><b>${esc(cfg.phases[i])}</b><span>${esc(text)}</span></button>`;
+    const text = cue || (off.length ? describeDiff(off[0], an.view) : judged ? (res.withPros ? 'Like the pros' : 'Matches') : 'Not judged');
+    const pictures = photos ? sides.map((s, k) => `<span class="shot ${k ? 'theirs' : 'mine'}"><canvas width="400" height="500"></canvas>${i ? '' : `<em>${esc(names[k])}</em>`}</span>`).join('') : '<canvas width="360" height="480"></canvas>';
+    return `<button type="button" class="moment ${cue || off.length ? 'work' : judged ? 'good' : 'none'}" data-moment="${id}">${pictures}<b>${esc(cfg.phases[i])}</b><span class="say">${esc(text)}</span></button>`;
   }).join('');
-  [...$('moment-row').children].forEach((b, i) => {
-    const id = ids[i];
-    drawMoment(b.querySelector('canvas'), an, id, shapes[id], new Set(diffs.filter((d) => d.moment === id).map((d) => d.part)), box);
-  });
+  if (photos) {
+    // One size for both players, and both swinging the same way.
+    const boxes = sides.map((s) => reach(s.analysis, {})), widest = (k, f) => f(...boxes.map((b) => b[k]));
+    const box = { top: widest('top', Math.max), bottom: widest('bottom', Math.min), wide: widest('wide', Math.max) };
+    const flip = !!ref && !!ref.analysis.dir && !!an.dir && ref.analysis.dir !== an.dir;
+    [...$('moment-row').children].forEach((b, i) => b.querySelectorAll('canvas').forEach((cv, k) => {
+      drawMomentPhoto(cv, k ? { ...ref, flip } : student, ids[i], k ? { box, color: SIDE_COLORS.ref } : { box, off: offAt(ids[i]) });
+    }));
+    $('moments-key').innerHTML = diffs.length ? '<span class="off"><i></i>Clearly different</span>' : '';
+    return;
+  }
+  const box = reach(an, shapes);
+  [...$('moment-row').children].forEach((b, i) => drawMoment(b.querySelector('canvas'), an, ids[i], shapes[ids[i]], offAt(ids[i]), box));
   $('moments-key').innerHTML = `<span><i></i>${c.source === 'demo' ? 'Player' : esc(c.student || state.student || 'Player')}</span>${res.target ? `<span class="pro"><i></i>${c.vs ? 'Their best' : res.withPros ? 'The pros, on this body' : 'The player compared with, on this body'}</span>` : ''}${diffs.length ? '<span class="off"><i></i>Clearly different</span>' : ''}`;
 }
+$('moments-mode').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-pictures]');
+  if (!b || !momentsShown) return;
+  prefs.moments = b.dataset.pictures; savePrefs();
+  renderMoments(...momentsShown);
+});
+// To the form for a new reference, already set to this shot and angle.
+$('moments-add').addEventListener('click', () => {
+  const shot = state.current?.shot;
+  location.hash = '#library';
+  $('add-ref-box').open = true;
+  if (shot) $('ref-shot').value = shot;
+  $('ref-view').value = state.view;
+  requestAnimationFrame(() => $('add-ref-box').scrollIntoView({ behavior: 'smooth', block: 'start' }));
+});
 function showMoment(id) {
   if (!id) return;
   viewer.jumpTo(id);
@@ -1787,7 +1825,14 @@ async function pickRefStroke(i) {
   $('ref-stroke-chips').querySelectorAll('.chip').forEach((b) => b.setAttribute('aria-pressed', String(+b.dataset.i === i)));
   const it = clip.items[i];
   const { range, stroke } = A.recut(it.full, it.shot);
-  const images = await extractFrames(clip.video, stroke.frames.map((_, k) => clip.videoTime(it.full.offset + range[0] + k)));
+  // Nothing to save until this stroke's pictures are read.
+  const save = $('ref-save'), ask = (refDraft.asked = (refDraft.asked || 0) + 1);
+  save.disabled = true; save.textContent = 'Reading the pictures';
+  let images;
+  try {
+    images = await extractFrames(clip.video, stroke.frames.map((_, k) => clip.videoTime(it.full.offset + range[0] + k)));
+  } finally { if (ask === refDraft.asked) { save.disabled = false; save.textContent = 'Save to library'; } }
+  if (ask !== refDraft.asked) { images.forEach((b) => b.close?.()); return; } // another stroke was picked meanwhile
   refDraft.current?.images?.forEach((b) => b.close?.());
   refDraft.current = { stroke, images, shot: it.shot, width: clip.width, height: clip.height };
   renderRefDraft();
@@ -2042,8 +2087,7 @@ $('delete-all-refs').addEventListener('click', async (e) => {
 function drawThumb(canvas, img, kps, w, h, hand) {
   const W = canvas.width = 320, H = canvas.height = 320;
   const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#17548c';
-  ctx.fillRect(0, 0, W, H);
+  courtBackdrop(ctx, W, H, img ? H : H * 0.9);
   let tf;
   if (img) {
     // Fill the square, centred on the player.

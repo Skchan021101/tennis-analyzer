@@ -7,11 +7,12 @@
 
 import { anchors, indexFromU, uFromIndex } from './analysis.js';
 import { drawSide, SIDE_COLORS } from './viewer.js';
+import { courtBackdrop } from './swingdraw.js';
 
 export const VIDEO_W = 1280, VIDEO_H = 720;
 const FONT = '"Barlow", system-ui, sans-serif';
 const COND = '"Barlow Condensed", "Arial Narrow", sans-serif';
-const INK = '#ffffff', MUTED = 'rgba(255,255,255,0.72)', BG = '#0d3a63', BAR = '#17548c';
+const INK = '#ffffff', MUTED = 'rgba(255,255,255,0.72)', BG = '#0a2350', BAR = '#124a8c';
 const GOOD = '#7edba6', FIX = '#ff9d78';
 
 export function videoSupported() {
@@ -171,7 +172,7 @@ export function makeRenderer(data) {
   }
 
   function drawTitle(ctx) {
-    ctx.fillStyle = BG; ctx.fillRect(0, 0, VIDEO_W, VIDEO_H);
+    courtBackdrop(ctx, VIDEO_W, VIDEO_H);
     ctx.fillStyle = INK; ctx.font = `700 72px ${COND}`;
     ctx.fillText(data.title, 80, 300);
     ctx.font = `500 30px ${FONT}`; ctx.fillStyle = MUTED;
@@ -181,7 +182,7 @@ export function makeRenderer(data) {
   }
 
   function drawEnd(ctx) {
-    ctx.fillStyle = BG; ctx.fillRect(0, 0, VIDEO_W, VIDEO_H);
+    courtBackdrop(ctx, VIDEO_W, VIDEO_H);
     let y = 70;
     const colW = VIDEO_W - 160;
     if (data.works.length) {

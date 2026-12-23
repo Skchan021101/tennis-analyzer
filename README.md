@@ -54,6 +54,9 @@ with TensorFlow.js.
   screen is kept on. Keep the page open while it works: phones pause web pages in the background.
   On a synthetic 100-second practice set the scan found all 21 strokes. The accurate model then
   ran on about half the frames, and contact and shot type came out the same as one full pass.
+  Where jumping from frame to frame is the slow part, the clip is played instead and the frames are
+  taken as they pass, which was about three times faster on a 1080p test clip and gives the same
+  measurements. The bar and the time left are for both steps together.
   Reference clips in the Pro library are tracked frame by frame and can be up to 10 minutes.
 - **Starter references.** One tap adds 100 skilled-player strokes (skeletons only) for every shot
   except slice, side-on, from behind and from the front, built from two openly licensed research
@@ -73,10 +76,11 @@ with TensorFlow.js.
   - **Work on this first:** one cue in a few words, and a button that shows the moment. Up to three
     more follow, and up to two things that are already good.
   - **Three moments:** take-back, contact and finish as pictures, with the pros' position drawn on
-    the student's own body and what is clearly different picked out.
+    the student's own body and what is clearly different picked out. **Real pictures** shows the
+    student's own video frames above those of the player they are compared with, when they have video.
   - Side-by-side playback, lined up phase by phase, with both players the same size and facing the
     same way, or one drawn over the other. The player shown is the one who swings most like the
-    student from the same angle; one with video is preferred when it is nearly as close.
+    student from the same angle; players on video always come before drawings.
   - A 0–100 match score: half from the direction of each arm, leg and the trunk at four key moments,
     half from the measured checkpoints.
   - All the measurements, folded away: knee bend, elbow at contact, contact height, contact in

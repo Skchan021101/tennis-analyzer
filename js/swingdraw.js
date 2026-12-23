@@ -11,6 +11,22 @@ const LIVE = 0.7; // seconds of hand path shown while the player moves
 const BEFORE = 0.75, AFTER = 0.4; // seconds of the swing kept around contact
 const HOLD = 5, FADE = 0.6; // seconds a finished swing stays, and fades for
 
+// The court a drawn player stands on, in the evening under floodlights.
+// ground: how far down the picture the court line is (its height for none).
+export function courtBackdrop(ctx, W, H, ground = H) {
+  const sky = ctx.createLinearGradient(0, 0, 0, Math.max(1, ground));
+  sky.addColorStop(0, '#0b2857'); sky.addColorStop(0.6, '#14539b'); sky.addColorStop(1, '#1f7ab8');
+  ctx.fillStyle = sky; ctx.fillRect(0, 0, W, H);
+  const lamp = ctx.createRadialGradient(W * 0.5, ground * 0.55, 0, W * 0.5, ground * 0.55, Math.max(W, ground) * 0.7);
+  lamp.addColorStop(0, 'rgba(134,205,255,0.34)'); lamp.addColorStop(1, 'rgba(134,205,255,0)');
+  ctx.fillStyle = lamp; ctx.fillRect(0, 0, W, Math.min(H, ground));
+  if (ground >= H) return;
+  const grass = ctx.createLinearGradient(0, ground, 0, Math.max(H, ground + 1));
+  grass.addColorStop(0, '#2f8661'); grass.addColorStop(1, '#174a39');
+  ctx.fillStyle = grass; ctx.fillRect(0, ground, W, H - ground);
+  ctx.fillStyle = LINE; ctx.fillRect(0, ground, W, Math.max(1, Math.min(W, H) / 130));
+}
+
 // The hand's path, frame by frame. add() takes the tracker's reading.
 export class SwingTrace {
   constructor() { this.reset(); }
