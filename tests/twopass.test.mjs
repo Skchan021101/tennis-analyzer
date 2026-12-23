@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import * as A from '../js/analysis.js';
-import { planWindows, strokeSpan, confirmStrokes, secondsLeft, fmtLeft, SCAN, MEASURE_FPS, MATCH_TOLERANCE } from '../js/longclip.js';
+import { planWindows, strokeSpan, confirmStrokes, secondsLeft, fmtLeft, framePicker, sourceStep, missingTimes, playPays, measureGuess, jobShare, SCAN, MEASURE_FPS, MATCH_TOLERANCE } from '../js/longclip.js';
 import { SHOTS } from '../js/shots.js';
 
 const lib = JSON.parse(fs.readFileSync(new URL('../library/starter.json', import.meta.url)));
@@ -140,4 +140,47 @@ test('time left is estimated from the work done so far', () => {
   assert.equal(fmtLeft(30), 'less than a minute left');
   assert.equal(fmtLeft(70), 'about a minute left');
   assert.equal(fmtLeft(250), 'about 4 min left');
+});
+
+const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-6, `${a} is ${b}`);
+const play = (fps, from, to) => Array.from({ length: Math.round((to - from) * fps) }, (_, k) => from + k / fps);
+
+test('a playing video gives about one frame per step, starting with the one on screen', () => {
+  const due = framePicker(1.01, 1 / 30);
+  const got = play(30, 0.8, 3).filter((t) => due(t, 1 / 30));
+  near(got[0], 1); // 1.0333 comes after 1.01
+  assert.equal(got.length, 60, 'every frame of a 30 fps video');
+  const scan = framePicker(0, 1 / 12);
+  assert.equal(play(30, 0, 10).filter((t) => scan(t)).length, 120, '12 a second out of 30');
+  const fast = framePicker(2, 1 / 30);
+  assert.equal(play(60, 1.8, 4).filter((t) => fast(t, 1 / 60)).length, 60, 'every other frame of a 60 fps video');
+});
+
+test('frames that playing missed are read afterwards', () => {
+  const step = 1 / 30, all = play(30, 0, 2);
+  const span = { from: 0, to: 2, step, own: step };
+  assert.deepEqual(missingTimes(all, span), []);
+  const gap = missingTimes(all.filter((_, k) => k !== 10 && k !== 11), span);
+  assert.equal(gap.length, 1);
+  assert.equal(gap[0].after, 9);
+  near(gap[0].times[0], 10 / 30); near(gap[0].times[1], 11 / 30);
+  assert.equal(missingTimes(all.slice(0, 20), span)[0].times.length, 40, 'playback stopped early');
+  assert.equal(missingTimes([], span)[0].times.length, 60, 'nothing played: read it all');
+  assert.deepEqual(missingTimes(play(25, 0, 2), { ...span, own: sourceStep([0.04, 0.04, 0.08]) }), [], 'a 25 fps video has no more frames to give');
+});
+
+test('a clip is only played when jumping holds things up', () => {
+  assert.equal(playPays({ jumpMs: 90, modelMs: 15, step: 1 / 12, playRate: 4 }), true);
+  assert.equal(playPays({ jumpMs: 15, modelMs: 10, step: 1 / 12, playRate: 4 }), false, 'jumps are quick');
+  assert.equal(playPays({ jumpMs: 90, modelMs: 200, step: 1 / 30, playRate: 1 }), false, 'the model is the slow part');
+});
+
+test('the time left covers both steps and the bar never goes back', () => {
+  const guess = measureGuess({ frames: 0, share: 0, len: 80, perFrame: 0.04 });
+  assert.ok(guess > 20 && guess < 80, `a first guess: ${guess}`);
+  near(measureGuess({ frames: 300, share: 0.5, len: 80, perFrame: 0.04 }), 24); // twice the strokes found half way
+  assert.equal(measureGuess({ frames: 0, share: 0.9, len: 80, perFrame: 0.04 }), 0, 'no strokes, nothing to measure');
+  near(jobShare(10, 30), 0.25);
+  near(jobShare(10, 90, 0.3), 0.3);
+  assert.equal(jobShare(10, null, 0.3), 0.3);
 });

@@ -15,6 +15,7 @@ export const MAX_CLIP = 20 * 60; // seconds of video
 // pass removing any false alarm; 10 fps missed 2 of 21 from behind. See
 // tests/longclip.test.mjs.
 export const SCAN = { fps: 12, sensitivity: 2.5, relative: 0.12 };
+export const SCAN_RATE = 4; // the scan plays the clip up to this many times faster
 export const MEASURE_FPS = 30;
 export const WINDOW_PAD = 0.25; // seconds added either side of a stroke window
 export const MATCH_TOLERANCE = 0.5; // seconds between a scan hit and its measured contact
@@ -74,6 +75,76 @@ export function confirmStrokes(hits, detect, timeOf, { tolerance = MATCH_TOLERAN
     }
   }
   return kept.sort((a, b) => a - b);
+}
+
+// ---------- reading frames from a playing video ----------
+// Which of the frames a playing video shows to measure, for one about every
+// step seconds. Frames never fall exactly on a step, so one a little early
+// counts too. The first is the one on screen at `from`, and sets the beat.
+// own: the video's time between frames, when known.
+export function framePicker(from, step) {
+  const early = 0.25 * step;
+  let next = null;
+  return (t, own = null) => {
+    if (next == null) {
+      if (t <= from + 0.004 - (own || 0.005)) return false;
+      next = t;
+    }
+    if (t < next - early) return false;
+    while (next <= t + early) next += step;
+    return true;
+  };
+}
+
+// The video's own time between frames, from the steps seen while it played.
+export function sourceStep(deltas) {
+  if (!deltas.length) return null;
+  return [...deltas].sort((a, b) => a - b)[deltas.length >> 1];
+}
+
+// Is playing the video quicker than jumping from frame to frame? Not when the
+// jumps already keep up with the pose model, or with the fastest playback.
+export function playPays({ jumpMs, modelMs, step, playRate }) {
+  return jumpMs > 1.2 * Math.max(modelMs, (1000 * step) / playRate);
+}
+
+// Times still to be read after playing: gaps longer than the video's own frame
+// rate explains, and whatever is left when playing stopped early.
+// times: video times measured, in order. Returns [{ after: index of the frame
+// just before (or null), times }].
+export function missingTimes(times, { from, to, step, own = null }) {
+  const unit = Math.max(step, own || 0), out = [];
+  const between = (a, b, after, first) => {
+    const list = [];
+    for (let k = first; a + k * unit < b - 0.6 * unit; k++) list.push(a + k * unit);
+    if (list.length) out.push({ after, times: list });
+  };
+  if (!times.length) between(from, Math.max(to + 0.6 * unit, from + unit), null, 0);
+  else {
+    if (times[0] - from > 1.6 * unit) between(from, times[0], null, 0);
+    for (let i = 1; i < times.length; i++) if (times[i] - times[i - 1] > 1.6 * unit) between(times[i - 1], times[i], i - 1, 1);
+    if (to - times[times.length - 1] > 1.6 * unit) between(times[times.length - 1], to, times.length - 1, 1);
+  }
+  return out;
+}
+
+// ---------- time left ----------
+export const GUESS_GAP = 5; // seconds between strokes, until the scan has found some
+
+// Seconds step 2 should take, while step 1 is still running: from the strokes
+// found so far, as if the rest of the clip has as many.
+// frames: to measure for the strokes found; share: of the clip scanned;
+// perFrame: seconds the accurate model and the video need for one frame.
+export function measureGuess({ frames, share, len, perFrame, window = 2.3 }) {
+  const usual = Math.min(len, (len / GUESS_GAP) * window) * MEASURE_FPS;
+  if (!(share > 0.1)) return usual * perFrame;
+  return (frames / Math.min(1, share)) * perFrame;
+}
+
+// One bar for the whole job. left: seconds still to go; it never goes back.
+export function jobShare(elapsed, left, before = 0) {
+  if (left == null) return before;
+  return Math.max(before, Math.min(1, elapsed / Math.max(0.001, elapsed + left)));
 }
 
 // Seconds left, from how long the work so far took. null until there's

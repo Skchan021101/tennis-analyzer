@@ -15,7 +15,7 @@ import { drawMoment, reach } from './moments.js';
 import { SwingTrace, drawFigure, drawRibbon, drawRing, BALL } from './swingdraw.js';
 import { TrackView, poseTrack, recordTrack } from './trackview.js';
 import { SwingTracker, liveStats, framing } from './tracker.js';
-import { LONG_CLIP, MAX_CLIP, SCAN, MEASURE_FPS, strokeSpan, planWindows, confirmStrokes, secondsLeft, fmtLeft } from './longclip.js';
+import { LONG_CLIP, MAX_CLIP, SCAN, SCAN_RATE, MEASURE_FPS, strokeSpan, planWindows, confirmStrokes, secondsLeft, fmtLeft, measureGuess, jobShare } from './longclip.js';
 
 const APP_VERSION = 'Version 13';
 const $ = (id) => document.getElementById(id);
@@ -728,6 +728,16 @@ async function trackShortClip(video, timeScale, opts, signal) {
   return { width: res.width, height: res.height, strokes: contacts.map((c) => clipStroke(res, c)), stopped, seqs: [res.seq] };
 }
 
+// How long the accurate model takes for one frame on this device, for the time
+// left. A frame can't be read faster than the video plays.
+async function secondsPerFrame(estimator, video) {
+  const w = video.videoWidth, h = video.videoHeight;
+  if (!w || !h) return 1 / MEASURE_FPS;
+  let ms = 0;
+  for (let k = 0; k < 3; k++) { estimator.reset(); await estimator.estimate(video, w, h); ms = estimator.lastMs / (estimator.crop ? 2 : 1); }
+  return Math.max(1 / MEASURE_FPS, ms / 1000) * 1.15; // and a little for moving between strokes
+}
+
 // Long clips: scan the whole clip with the fast model to find the swings,
 // then measure a short window around each one with the accurate model.
 async function trackLongClip(video, timeScale, opts, signal) {
@@ -736,28 +746,44 @@ async function trackLongClip(video, timeScale, opts, signal) {
   const fast = await getEstimator('lightning', (t) => setProgress('', t, 0));
   const accurate = await getEstimator('thunder', (t) => setProgress('', t, 0));
   const len = video.duration / timeScale;
-  let t0 = performance.now();
-  const scan = await processClip(video, fast, {
-    fps: SCAN.fps, timeScale, signal,
-    onProgress: (i, n) => setProgress('', `Step 1 of 2 · finding the strokes: ${fmtClock(Math.min(len, (i / n) * len))} of ${fmtClock(len)} · ${fmtLeft(secondsLeft((performance.now() - t0) / 1000, i, n))}`, i / n),
-  });
+  setProgress('', 'Getting ready…', 0);
+  const perFrame = await secondsPerFrame(accurate, video);
+  if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
+  const begun = performance.now(), since = (t) => (performance.now() - t) / 1000;
+  // The bar and the time left are for both steps together.
+  let share = 0;
+  const show = (text, left) => { share = jobShare(since(begun), left, share); setProgress('', `${text} · ${fmtLeft(left)}`, share); };
   // Each swing's window: long for a serve or overhead, shorter for the rest.
-  const spans = A.detectStrokes(scan.seq, { ...opts, sensitivity: SCAN.sensitivity, relative: SCAN.relative }).map((i) => {
-    const guess = opts.shot === 'auto' ? A.detectShot(A.cutStroke(scan.seq, i, 'auto'), { hand: opts.hand, view: opts.view }) : null;
-    return { t: scan.seq.t0 + i / scan.seq.fps, ...strokeSpan(SHOTS, opts.shot, guess) };
+  const plan = (seq) => {
+    const spans = A.detectStrokes(seq, { ...opts, sensitivity: SCAN.sensitivity, relative: SCAN.relative }).map((i) => {
+      const guess = opts.shot === 'auto' ? A.detectShot(A.cutStroke(seq, i, 'auto'), { hand: opts.hand, view: opts.view }) : null;
+      return { t: seq.t0 + i / seq.fps, ...strokeSpan(SHOTS, opts.shot, guess) };
+    });
+    const windows = planWindows(spans, { duration: len });
+    return { hits: spans.map((x) => x.t), windows, total: windows.reduce((t, w) => t + Math.max(1, Math.floor((w.end - w.start) * MEASURE_FPS)), 0) };
+  };
+  let soFar = { frames: 0, share: 0 }, looked = performance.now();
+  const scan = await processClip(video, fast, {
+    fps: SCAN.fps, timeScale, signal, playRate: SCAN_RATE,
+    onProgress: (i, n, partial) => {
+      if (i / n > 0.1 && since(looked) > (soFar.share ? 4 : 0)) { // now and then: the strokes found so far
+        soFar = { frames: plan(partial().seq).total, share: i / n };
+        looked = performance.now();
+      }
+      const scanLeft = secondsLeft(since(begun), i, n);
+      show(`Step 1 of 2 · finding the strokes: ${fmtClock(Math.min(len, (i / n) * len))} of ${fmtClock(len)}`, scanLeft == null ? null : scanLeft + measureGuess({ ...soFar, len, perFrame }));
+    },
   });
-  const hits = spans.map((x) => x.t);
-  const windows = planWindows(spans, { duration: len });
-  const total = windows.reduce((t, w) => t + Math.max(1, Math.floor((w.end - w.start) * MEASURE_FPS)), 0);
+  const { hits, windows, total } = plan(scan.seq);
   let done = 0, measured = 0;
-  t0 = performance.now();
+  const t0 = performance.now();
   const strokes = [], seqs = [scan.seq]; // the scan fills in between the measured windows
   for (const w of windows) {
     let res;
     try {
       res = await processClip(video, accurate, {
         fps: MEASURE_FPS, timeScale, signal, start: w.start * timeScale, end: w.end * timeScale,
-        onProgress: (i) => setProgress('', `Step 2 of 2 · measuring stroke ${Math.min(hits.length, measured + 1)} of ${hits.length} · ${fmtLeft(secondsLeft((performance.now() - t0) / 1000, done + i, total))}`, (done + i) / total),
+        onProgress: (i) => show(`Step 2 of 2 · measuring stroke ${Math.min(hits.length, measured + 1)} of ${hits.length}`, secondsLeft(since(t0), done + i, total) ?? (total - done - i) * perFrame),
       });
     } catch (e) {
       // Cancel keeps the strokes measured so far (a clip replacing this one doesn't).
