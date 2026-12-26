@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Stroke Match</title>
   <meta name="description" content="Film a student's tennis strokes and compare them with a pro reference, frame by frame.">
-  <meta name="theme-color" content="#17548c">
+  <meta name="theme-color" content="#0b5aa2">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
@@ -217,9 +217,19 @@
         <div class="result-grid">
           <div class="result-main">
             <section class="moments" id="moments" aria-labelledby="moments-title">
-              <h3 class="section-title" id="moments-title">Three moments</h3>
+              <div class="moments-head">
+                <h3 class="section-title" id="moments-title">Three moments</h3>
+                <div class="seg seg-small" id="moments-mode" role="group" aria-label="Show the moments as" hidden>
+                  <button type="button" data-pictures="photo">Real pictures</button>
+                  <button type="button" data-pictures="drawing">Drawing</button>
+                </div>
+              </div>
               <div class="moment-row" id="moment-row"></div>
               <p class="moments-key" id="moments-key"></p>
+              <div class="moments-tip" id="moments-tip" hidden>
+                <p>Want a real person here instead of a drawing? Add a clip of yourself or a pro hitting this shot.</p>
+                <button type="button" class="btn btn-secondary btn-small" id="moments-add">Add a clip</button>
+              </div>
             </section>
             <section class="result-viewer" aria-label="Playback">
               <div id="viewer"></div>

@@ -2,10 +2,11 @@
 // position behind it as a pale shadow drawn on the same body (compare.js), and
 // the parts that are clearly off picked out.
 
-import { C, CANON_EDGES, poseAt } from './analysis.js';
+import { C, CANON, CANON_EDGES, canonIndices, poseAt } from './analysis.js';
 import { momentIndex, poseOnBody, PARTS } from './compare.js';
+import { courtBackdrop } from './swingdraw.js';
 
-export const PICTURE = { court: '#17548c', ground: '#2f6b52', line: '#ffffff', student: '#dff03a', off: '#ff8552', shade: 'rgba(6,30,52,0.55)' };
+export const PICTURE = { student: '#dff03a', off: '#ff8552', shade: 'rgba(6,30,52,0.55)' };
 
 const OFF_EDGE = Object.fromEntries(PARTS.filter((p) => p.a).map((p) => [`${p.a}-${p.b}`, p.id]));
 const partOf = ([a, b], names) => OFF_EDGE[`${names[a]}-${names[b]}`] || OFF_EDGE[`${names[b]}-${names[a]}`] || null;
@@ -35,10 +36,7 @@ export function drawMoment(canvas, an, id, shape, off, box) {
   const y0 = H - (0 - box.bottom) * k; // hips
   const tf = (p) => [W / 2 + dir * p[0] * k, y0 - p[1] * k];
   const u = H / 200;
-  ctx.fillStyle = PICTURE.court; ctx.fillRect(0, 0, W, H);
-  const ground = tf([0, feet])[1];
-  ctx.fillStyle = PICTURE.ground; ctx.fillRect(0, ground, W, H - ground);
-  ctx.fillStyle = PICTURE.line; ctx.fillRect(0, ground, W, Math.max(1, u * 1.6));
+  courtBackdrop(ctx, W, H, tf([0, feet])[1]);
   ctx.lineCap = ctx.lineJoin = 'round';
   const body = (p, color, width, only) => {
     ctx.strokeStyle = color; ctx.lineWidth = width; ctx.beginPath();
@@ -69,3 +67,51 @@ export function drawMoment(canvas, an, id, shape, off, box) {
 }
 const TRUNK = new Set([C.hitSho, C.offSho, C.hitHip, C.offHip]);
 const isTrunk = ([a, b]) => TRUNK.has(a) && TRUNK.has(b) && (a === C.hitSho || a === C.offSho) !== (b === C.hitSho || b === C.offSho);
+
+// The same moment as a real picture: the player's own video frame, cut out
+// around them at the size of the drawings, so two players compare. The parts
+// that are clearly off are picked out on the student. A player saved without
+// video is drawn instead.
+// side: { analysis, frames (pixels), width, images?, flip? }; box: from reach().
+export function drawMomentPhoto(canvas, side, id, { off = new Set(), box, color = PICTURE.student } = {}) {
+  const ctx = canvas.getContext('2d'), W = canvas.width, H = canvas.height, an = side.analysis;
+  const i = Math.max(0, Math.min(side.frames.length - 1, Math.round(momentIndex(an, id))));
+  const f = side.frames[i], hip = [(f[11][0] + f[12][0]) / 2, (f[11][1] + f[12][1]) / 2];
+  // A little more room than a drawing gets: the racquet belongs in the picture.
+  const top = box.top + 0.35, bottom = box.bottom - 0.1;
+  const img = side.images?.[i];
+  let k = Math.min(H / (top - bottom), W / (2 * Math.max(2.2, box.wide + 0.3)));
+  // Close enough that the video fills the picture, without cutting the player.
+  if (img) {
+    const above = (hip[1] / an.torso) - bottom; // from the top of the video to the bottom of the picture
+    k = Math.min(Math.max(k, H / Math.max(0.1, above)), H / (top - bottom), W / (2 * box.wide));
+  }
+  const y0 = H + bottom * k;
+  const px = k / an.torso, m = side.flip ? -1 : 1;
+  const tf = (p) => [W / 2 + m * (p[0] - hip[0]) * px, y0 + (p[1] - hip[1]) * px];
+  const feet = Math.max(...side.frames.map((q) => Math.max(q[15][1], q[16][1])));
+  courtBackdrop(ctx, W, H, img ? H : tf([0, feet])[1]);
+  let shown = false;
+  if (img) {
+    ctx.save();
+    ctx.translate(W / 2, y0); ctx.scale(m * px, px); ctx.translate(-hip[0], -hip[1]);
+    const h = (img.height * side.width) / img.width;
+    try { ctx.drawImage(img, 0, 0, side.width, h); shown = true; } catch { /* frame no longer available: draw the player */ }
+    ctx.restore();
+  }
+  const ix = canonIndices(an.hand), at = (j) => (j === C.head ? f[0] : f[ix[CANON[j]]]);
+  const u = H / 200;
+  ctx.lineCap = ctx.lineJoin = 'round';
+  const lines = (edges, width, style) => {
+    ctx.strokeStyle = style; ctx.lineWidth = width; ctx.beginPath();
+    for (const [a, b] of edges) { ctx.moveTo(...tf(at(a))); ctx.lineTo(...tf(at(b))); }
+    ctx.stroke();
+  };
+  if (!shown) {
+    lines(CANON_EDGES, 6.4 * u, PICTURE.shade); lines(CANON_EDGES, 3.2 * u, color);
+    const [x, y] = tf(f[0]);
+    ctx.beginPath(); ctx.arc(x, y, 0.19 * k, 0, 2 * Math.PI); ctx.lineWidth = 3 * u; ctx.stroke();
+  }
+  const bad = CANON_EDGES.filter((e) => (off.has('trunk') && isTrunk(e)) || off.has(partOf(e, NAMES)));
+  if (bad.length) { lines(bad, 7 * u, PICTURE.shade); lines(bad, 4 * u, PICTURE.off); }
+}

@@ -11,7 +11,7 @@ import { drawSide, SIDE_COLORS } from './viewer.js';
 export const VIDEO_W = 1280, VIDEO_H = 720;
 const FONT = '"Barlow", system-ui, sans-serif';
 const COND = '"Barlow Condensed", "Arial Narrow", sans-serif';
-const INK = '#ffffff', MUTED = 'rgba(255,255,255,0.72)', BG = '#0d3a63', BAR = '#17548c';
+const INK = '#ffffff', MUTED = 'rgba(255,255,255,0.72)', BG = '#0a2350', BAR = '#124a8c';
 const GOOD = '#7edba6', FIX = '#ff9d78';
 
 export function videoSupported() {
@@ -69,6 +69,13 @@ function wrap(ctx, text, maxW) {
   }
   if (line) lines.push(line);
   return lines;
+}
+
+// Behind the words of the title and the summary: dark enough to read on.
+function card(ctx) {
+  const g = ctx.createLinearGradient(0, 0, VIDEO_W, VIDEO_H * 0.8);
+  g.addColorStop(0, '#1350a6'); g.addColorStop(0.5, '#1d2f88'); g.addColorStop(1, '#101a50');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, VIDEO_W, VIDEO_H);
 }
 
 function roundRect(ctx, x, y, w, h, r) {
@@ -171,17 +178,22 @@ export function makeRenderer(data) {
   }
 
   function drawTitle(ctx) {
-    ctx.fillStyle = BG; ctx.fillRect(0, 0, VIDEO_W, VIDEO_H);
+    card(ctx);
     ctx.fillStyle = INK; ctx.font = `700 72px ${COND}`;
     ctx.fillText(data.title, 80, 300);
     ctx.font = `500 30px ${FONT}`; ctx.fillStyle = MUTED;
     wrap(ctx, data.subtitle || '', VIDEO_W - 160).slice(0, 2).forEach((l, i) => ctx.fillText(l, 80, 360 + i * 40));
-    if (data.scoreText) { ctx.font = `700 44px ${COND}`; ctx.fillStyle = data.scoreColor || '#dff03a'; ctx.fillText(data.scoreText, 80, 470); }
+    if (data.scoreText) {
+      ctx.font = `700 44px ${COND}`;
+      const w = ctx.measureText(data.scoreText).width + 52;
+      ctx.fillStyle = data.scoreColor || '#17548c'; roundRect(ctx, 80, 424, w, 66, 33); ctx.fill();
+      ctx.fillStyle = INK; ctx.fillText(data.scoreText, 106, 472);
+    }
     brand(ctx, VIDEO_H - 40);
   }
 
   function drawEnd(ctx) {
-    ctx.fillStyle = BG; ctx.fillRect(0, 0, VIDEO_W, VIDEO_H);
+    card(ctx);
     let y = 70;
     const colW = VIDEO_W - 160;
     if (data.works.length) {

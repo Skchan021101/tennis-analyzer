@@ -1,9 +1,9 @@
 import { SHOTS, SHOT_BY_ID, VIEWS, AUTO, METRICS, CALLS, cueFor, shotFromName } from './shots.js';
 import * as A from './analysis.js';
 import { createEstimator } from './pose.js';
-import { openVideo, processClip, extractFrames, MAX_CLIP_SECONDS, MAX_CLIP_TEXT, bitmapsToBlobs, blobsToBitmaps, LiveSession } from './capture.js';
+import { openVideo, processClip, joinClips, extractFrames, MAX_CLIP_SECONDS, MAX_CLIP_TEXT, bitmapsToBlobs, blobsToBitmaps, LiveSession } from './capture.js';
 import * as store from './store.js';
-import { StrokeViewer } from './viewer.js';
+import { StrokeViewer, SIDE_COLORS } from './viewer.js';
 import { makeDemoSamples, DEMO_SIZE } from './demo.js';
 import { isKeypointCsv, refsFromKeypointFiles, clipTiming, TIMING_KEYS } from './prokeypoints.js';
 import { summarizeSession, planFrames, SESSION_LIMITS, sessionRecord, progressByShot, SCORING } from './session.js';
@@ -11,13 +11,13 @@ import { videoSupported, recordCoachVideo, extFor } from './coachvideo.js';
 import { aggregateFindings } from './report.js';
 import { decodeSound, matchHits } from './sound.js';
 import { MOMENTS, CLEAR, proRange, compareShape, matchScore, describeDiff, rangeShape, strokeShape } from './compare.js';
-import { drawMoment, reach } from './moments.js';
-import { SwingTrace, drawFigure, drawRibbon, drawRing, BALL } from './swingdraw.js';
+import { drawMoment, drawMomentPhoto, reach } from './moments.js';
+import { SwingTrace, drawFigure, drawRibbon, drawRing, BALL, courtBackdrop } from './swingdraw.js';
 import { TrackView, poseTrack, recordTrack } from './trackview.js';
 import { SwingTracker, liveStats, framing } from './tracker.js';
-import { LONG_CLIP, MAX_CLIP, SCAN, MEASURE_FPS, strokeSpan, planWindows, confirmStrokes, secondsLeft, fmtLeft } from './longclip.js';
+import { LONG_CLIP, MAX_CLIP, SCAN, SCAN_RATE, MEASURE_FPS, strokeSpan, planWindows, confirmStrokes, secondsLeft, paceMeter, fmtLeft, measureGuess, jobShare, missingAround } from './longclip.js';
 
-const APP_VERSION = 'Version 13';
+const APP_VERSION = 'Version 14';
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const viewName = (id) => VIEWS.find((v) => v.id === id)?.name || id;
@@ -154,13 +154,14 @@ function candidateRefs(shot) {
   return same.length ? same : refs;
 }
 
-// The reference that moves most like this stroke. Real video is easier to
-// learn from than a stick figure, so it wins when it is nearly as close.
+// The reference that moves most like this stroke. A real person is easier to
+// learn from than a stick figure, so players on video always come first. This
+// only picks who is shown: judge() scores the stroke against the pros alone.
 function closestRef(analysis, shot) {
   let best = null;
   for (const ref of candidateRefs(shot)) {
     const cmp = compareShape(analysis, { ref: refAnalysis(ref), spread: proRange(shot, state.view) });
-    const v = (cmp?.score ?? -1) + (ref.images?.length ? 8 : 0);
+    const v = (cmp?.score ?? -1) + (ref.images?.length ? 1000 : 0);
     if (!best || v > best.v) best = { ref, v };
   }
   return best?.ref || null;
@@ -179,15 +180,15 @@ function refForShot(analysis, shot) {
 }
 
 // Compare a stroke. Normally with how all the pros in js/proranges.js hit it
-// from this camera angle (stretched to include the coach's own reference, if
-// that is the one on screen); with one player when pinned. A player filmed
-// from another angle is never scored against: the numbers would mean nothing.
-// against: { an, view, own } or null.
+// from this camera angle, whoever is on screen: a clip the coach adds must not
+// change a student's score. With one player when pinned, or when there are no
+// pros for the shot. A player filmed from another angle is never scored
+// against: the numbers would mean nothing. against: { an, view } or null.
 function judge(an, shot, view, against, { pinned = false, name = 'the reference' } = {}) {
   const range = proRange(shot, view);
   const usable = against && against.view === view ? against.an : null;
   const alone = usable && (pinned || !range);
-  const ref = alone || (usable && against.own) ? usable : null;
+  const ref = alone ? usable : null;
   const evaluation = A.evaluate(an.metrics, ref?.metrics || null, shot, name, view, { range, pinned: !!alone });
   const shape = compareShape(an, { range: alone ? null : range, ref, spread: range });
   const score = matchScore(shape, evaluation.rows);
@@ -196,7 +197,7 @@ function judge(an, shot, view, against, { pinned = false, name = 'the reference'
   const target = alone ? strokeShape(ref) : range ? Object.fromEntries(MOMENTS.map((m) => [m.id, rangeShape(range, m.id)])) : null;
   return { evaluation, comparison, target, withPros: !alone && !!range, otherAngle: !!against && !usable };
 }
-const refAgainst = (ref) => (ref ? { an: refAnalysis(ref), view: ref.view, own: !ref.starter && !/^ref_(mocap|mvst)_/.test(ref.id) } : null);
+const refAgainst = (ref) => (ref ? { an: refAnalysis(ref), view: ref.view } : null);
 
 // What to tell the student first: the checkpoint furthest out, or a body
 // position clearly unlike the pros'. null when nothing stands out.
@@ -457,6 +458,7 @@ async function renderCurrent() {
   // The score stays small: it is for following progress, not the lesson.
   const box = $('score-ring');
   box.hidden = !cmp && !evalRes.rated;
+  box.style.setProperty('--share', String(cmp ? cmp.score / 100 : evalRes.rated ? evalRes.onTarget / evalRes.rated : 0));
   $('score-num').textContent = cmp ? String(cmp.score) : `${evalRes.onTarget}/${evalRes.rated}`;
   $('score-label').textContent = !cmp ? 'measurements on target' : c.vs ? 'match with their best' : res.withPros ? 'match with the pros' : isDemo ? 'match with the example' : 'match with this player';
   const auto = !isDemo && state.shot === 'auto' && !c.manualShot; // not after a manual fix or for a saved stroke
@@ -495,7 +497,8 @@ async function renderCurrent() {
   $('tips').innerHTML = list.slice(1, 4).map((t) => `<li><button type="button" data-moment="${t.moment}"><b>${esc(t.cue)}</b><small>${esc(t.why)}</small></button></li>`).join('');
   $('works-box').hidden = !evalRes.strengths.length;
   $('works').innerHTML = evalRes.strengths.map((t) => `<li><div class="plain"><b>${esc(METRICS[t.key].label)}</b><small>${esc(t.plain)}</small></div></li>`).join('');
-  renderMoments(c, res, cfg);
+  momentsShown = [c, res, cfg, studentSide, refData];
+  renderMoments(...momentsShown);
 
   // Checkpoints
   $('target-col').textContent = res.withPros ? 'Pros' : cmp ? (c.vs ? 'Best' : 'Player') : 'Guide';
@@ -522,25 +525,60 @@ async function renderCurrent() {
 }
 
 // Take-back, contact and finish as pictures: the student over the shadow of
-// the pros' position, with what is clearly off picked out.
-function renderMoments(c, res, cfg) {
+// the pros' position, or the student's real picture above the one of the
+// player they are compared with. What is clearly off is picked out.
+let momentsShown = null;
+function renderMoments(c, res, cfg, student, ref) {
   const an = c.analysis, ids = ['prep', 'contact', 'finish'];
   const shapes = Object.fromEntries(ids.map((id) => [id, res.target?.[id] || null]));
-  const box = reach(an, shapes);
   const diffs = (res.comparison?.diffs || []).filter((d) => d.z >= CLEAR);
+  const offAt = (id) => new Set(diffs.filter((d) => d.moment === id).map((d) => d.part));
+  const mine = !!student.images?.length, theirs = !!ref?.images?.length;
+  // Real pictures by themselves when both players have them, until the coach chooses.
+  const photos = (mine || theirs) && (prefs.moments ? prefs.moments === 'photo' : mine && theirs);
+  $('moments-mode').hidden = !mine && !theirs;
+  for (const b of $('moments-mode').children) b.setAttribute('aria-pressed', String((b.dataset.pictures === 'photo') === photos));
+  $('moments-tip').hidden = c.source === 'demo' || !ref || theirs;
+  const sides = photos ? [student, ref].filter(Boolean) : [];
+  const names = [student.label || 'Student', ref?.label || ''];
   $('moment-row').innerHTML = ids.map((id, i) => {
-    const mine = diffs.filter((d) => d.moment === id), judged = res.comparison?.phases[id] != null;
+    const off = diffs.filter((d) => d.moment === id), judged = res.comparison?.phases[id] != null;
     // The advice for this moment, so the picture never contradicts it.
     const cue = findings(c).find((t) => t.moment === id)?.cue;
-    const text = cue || (mine.length ? describeDiff(mine[0], an.view) : judged ? (res.withPros ? 'Like the pros' : 'Matches') : 'Not judged');
-    return `<button type="button" class="moment ${cue || mine.length ? 'work' : judged ? 'good' : 'none'}" data-moment="${id}"><canvas width="360" height="480"></canvas><b>${esc(cfg.phases[i])}</b><span>${esc(text)}</span></button>`;
+    const text = cue || (off.length ? describeDiff(off[0], an.view) : judged ? (res.withPros ? 'Like the pros' : 'Matches') : 'Not judged');
+    const pictures = photos ? sides.map((s, k) => `<span class="shot ${k ? 'theirs' : 'mine'}"><canvas width="400" height="500"></canvas>${i ? '' : `<em>${esc(names[k])}</em>`}</span>`).join('') : '<canvas width="360" height="480"></canvas>';
+    return `<button type="button" class="moment ${cue || off.length ? 'work' : judged ? 'good' : 'none'}" data-moment="${id}">${pictures}<b>${esc(cfg.phases[i])}</b><span class="say">${esc(text)}</span></button>`;
   }).join('');
-  [...$('moment-row').children].forEach((b, i) => {
-    const id = ids[i];
-    drawMoment(b.querySelector('canvas'), an, id, shapes[id], new Set(diffs.filter((d) => d.moment === id).map((d) => d.part)), box);
-  });
+  if (photos) {
+    // One size for both players, and both swinging the same way.
+    const boxes = sides.map((s) => reach(s.analysis, {})), widest = (k, f) => f(...boxes.map((b) => b[k]));
+    const box = { top: widest('top', Math.max), bottom: widest('bottom', Math.min), wide: widest('wide', Math.max) };
+    const flip = !!ref && !!ref.analysis.dir && !!an.dir && ref.analysis.dir !== an.dir;
+    [...$('moment-row').children].forEach((b, i) => b.querySelectorAll('canvas').forEach((cv, k) => {
+      drawMomentPhoto(cv, k ? { ...ref, flip } : student, ids[i], k ? { box, color: SIDE_COLORS.ref } : { box, off: offAt(ids[i]) });
+    }));
+    $('moments-key').innerHTML = diffs.length ? '<span class="off"><i></i>Clearly different</span>' : '';
+    return;
+  }
+  const box = reach(an, shapes);
+  [...$('moment-row').children].forEach((b, i) => drawMoment(b.querySelector('canvas'), an, ids[i], shapes[ids[i]], offAt(ids[i]), box));
   $('moments-key').innerHTML = `<span><i></i>${c.source === 'demo' ? 'Player' : esc(c.student || state.student || 'Player')}</span>${res.target ? `<span class="pro"><i></i>${c.vs ? 'Their best' : res.withPros ? 'The pros, on this body' : 'The player compared with, on this body'}</span>` : ''}${diffs.length ? '<span class="off"><i></i>Clearly different</span>' : ''}`;
 }
+$('moments-mode').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-pictures]');
+  if (!b || !momentsShown) return;
+  prefs.moments = b.dataset.pictures; savePrefs();
+  renderMoments(...momentsShown);
+});
+// To the form for a new reference, already set to this shot and angle.
+$('moments-add').addEventListener('click', () => {
+  const shot = state.current?.shot;
+  location.hash = '#library';
+  $('add-ref-box').open = true;
+  if (shot) $('ref-shot').value = shot;
+  $('ref-view').value = state.view;
+  requestAnimationFrame(() => $('add-ref-box').scrollIntoView({ behavior: 'smooth', block: 'start' }));
+});
 function showMoment(id) {
   if (!id) return;
   viewer.jumpTo(id);
@@ -728,6 +766,16 @@ async function trackShortClip(video, timeScale, opts, signal) {
   return { width: res.width, height: res.height, strokes: contacts.map((c) => clipStroke(res, c)), stopped, seqs: [res.seq] };
 }
 
+// How long the accurate model takes for one frame on this device, for the time
+// left. A frame can't be read faster than the video plays.
+async function secondsPerFrame(estimator, video) {
+  const w = video.videoWidth, h = video.videoHeight;
+  if (!w || !h) return 1 / MEASURE_FPS;
+  let ms = 0;
+  for (let k = 0; k < 3; k++) { estimator.reset(); await estimator.estimate(video, w, h); ms = estimator.lastMs / (estimator.crop ? 2 : 1); }
+  return Math.max(1 / MEASURE_FPS, ms / 1000) * 1.15; // and a little for moving between strokes
+}
+
 // Long clips: scan the whole clip with the fast model to find the swings,
 // then measure a short window around each one with the accurate model.
 async function trackLongClip(video, timeScale, opts, signal) {
@@ -736,41 +784,81 @@ async function trackLongClip(video, timeScale, opts, signal) {
   const fast = await getEstimator('lightning', (t) => setProgress('', t, 0));
   const accurate = await getEstimator('thunder', (t) => setProgress('', t, 0));
   const len = video.duration / timeScale;
-  let t0 = performance.now();
-  const scan = await processClip(video, fast, {
-    fps: SCAN.fps, timeScale, signal,
-    onProgress: (i, n) => setProgress('', `Step 1 of 2 · finding the strokes: ${fmtClock(Math.min(len, (i / n) * len))} of ${fmtClock(len)} · ${fmtLeft(secondsLeft((performance.now() - t0) / 1000, i, n))}`, i / n),
-  });
+  setProgress('', 'Getting ready…', 0);
+  const perFrame = await secondsPerFrame(accurate, video);
+  if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
+  const begun = performance.now(), since = (t) => (performance.now() - t) / 1000;
+  // The bar and the time left are for both steps together.
+  let share = 0;
+  const show = (text, left) => { share = jobShare(since(begun), left, share); setProgress('', `${text} · ${fmtLeft(left)}`, share); };
   // Each swing's window: long for a serve or overhead, shorter for the rest.
-  const spans = A.detectStrokes(scan.seq, { ...opts, sensitivity: SCAN.sensitivity, relative: SCAN.relative }).map((i) => {
-    const guess = opts.shot === 'auto' ? A.detectShot(A.cutStroke(scan.seq, i, 'auto'), { hand: opts.hand, view: opts.view }) : null;
-    return { t: scan.seq.t0 + i / scan.seq.fps, ...strokeSpan(SHOTS, opts.shot, guess) };
+  const plan = (seq) => {
+    const spans = A.detectStrokes(seq, { ...opts, ...SCAN.find }).map((i) => {
+      const guess = opts.shot === 'auto' ? A.detectShot(A.cutStroke(seq, i, 'auto'), { hand: opts.hand, view: opts.view }) : null;
+      return { t: seq.t0 + i / seq.fps, ...strokeSpan(SHOTS, opts.shot, guess) };
+    });
+    const windows = planWindows(spans, { duration: len });
+    return { hits: spans.map((x) => x.t), windows, total: windows.reduce((t, w) => t + Math.max(1, Math.floor((w.end - w.start) * MEASURE_FPS)), 0) };
+  };
+  const pace = paceMeter();
+  let soFar = { frames: 0, share: 0 }, looked = performance.now();
+  const scan = await processClip(video, fast, {
+    fps: SCAN.fps, timeScale, signal, playRate: SCAN_RATE,
+    onProgress: (i, n, partial) => {
+      if (i / n > 0.1 && since(looked) > (soFar.share ? 4 : 0)) { // now and then: the strokes found so far
+        soFar = { frames: plan(partial().seq).total, share: i / n };
+        looked = performance.now();
+      }
+      const scanLeft = pace(since(begun), i, n);
+      show(`Step 1 of 2 · finding the strokes: ${fmtClock(Math.min(len, (i / n) * len))} of ${fmtClock(len)}`, scanLeft == null ? null : scanLeft + measureGuess({ ...soFar, len, perFrame }));
+    },
   });
-  const hits = spans.map((x) => x.t);
-  const windows = planWindows(spans, { duration: len });
-  const total = windows.reduce((t, w) => t + Math.max(1, Math.floor((w.end - w.start) * MEASURE_FPS)), 0);
-  let done = 0, measured = 0;
-  t0 = performance.now();
+  const { hits, windows, total: planned } = plan(scan.seq);
+  let done = 0, measured = 0, total = planned;
+  const t0 = performance.now();
   const strokes = [], seqs = [scan.seq]; // the scan fills in between the measured windows
+  const count = (start, end) => Math.max(1, Math.floor((end - start) * MEASURE_FPS));
+  const measure = async (start, end) => {
+    const res = await processClip(video, accurate, {
+      fps: MEASURE_FPS, timeScale, signal, start: start * timeScale, end: end * timeScale,
+      onProgress: (i) => show(`Step 2 of 2 · measuring stroke ${Math.min(hits.length, measured + 1)} of ${hits.length}`, secondsLeft(since(t0), done + i, total) ?? (total - done - i) * perFrame),
+    });
+    done += count(start, end);
+    return res;
+  };
+  const found = [];
   for (const w of windows) {
-    let res;
+    let res, contacts;
+    const timeOf = (i) => res.seq.t0 + i / res.seq.fps;
+    const confirm = () => { contacts = confirmStrokes(w.hits, (o) => A.detectStrokes(res.seq, { ...opts, ...o }), timeOf, w); };
     try {
-      res = await processClip(video, accurate, {
-        fps: MEASURE_FPS, timeScale, signal, start: w.start * timeScale, end: w.end * timeScale,
-        onProgress: (i) => setProgress('', `Step 2 of 2 · measuring stroke ${Math.min(hits.length, measured + 1)} of ${hits.length} · ${fmtLeft(secondsLeft((performance.now() - t0) / 1000, done + i, total))}`, (done + i) / total),
-      });
+      res = await measure(w.start, w.end);
+      confirm();
+      // The scan can be early or late: read on until the whole swing is in.
+      // With nothing found, look a little further on, then complete what that gives.
+      const parts = [res];
+      for (let round = 0; round < 2 && (!round || contacts.length); round++) {
+        const more = missingAround(contacts.map(timeOf), w, len);
+        if (!more.length) break;
+        total += more.reduce((t, [a, b]) => t + count(a, b), 0);
+        for (const [a, b] of more) { parts.push(await measure(a, b)); w.start = Math.min(w.start, a); w.end = Math.max(w.end, b); }
+        res = joinClips(parts);
+        confirm();
+      }
     } catch (e) {
       // Cancel keeps the strokes measured so far (a clip replacing this one doesn't).
       if (e.name === 'AbortError' && clipAbort?.signal === signal && strokes.length) return { width: scan.width, height: scan.height, strokes, seqs, stopped: true };
       throw e;
     }
-    done += Math.max(1, Math.floor((w.end - w.start) * MEASURE_FPS));
     measured += w.hits.length;
     seqs.unshift(res.seq);
-    const timeOf = (i) => res.seq.t0 + i / res.seq.fps;
-    const contacts = confirmStrokes(w.hits, (o) => A.detectStrokes(res.seq, { ...opts, ...o }), timeOf);
-    strokes.push(...contacts.map((c) => clipStroke(res, c)));
+    for (const c of contacts) {
+      if (found.some((t) => Math.abs(t - timeOf(c)) < 1)) continue; // already measured with the stroke before
+      found.push(timeOf(c));
+      strokes.push(clipStroke(res, c));
+    }
   }
+  strokes.sort((a, b) => a.at - b.at);
   return { width: scan.width, height: scan.height, strokes, seqs };
 }
 
@@ -1650,7 +1738,7 @@ async function openSession(rec) {
   state.current = c;
   location.hash = '#analyze';
   await renderCurrent();
-  showMessage($('analyze-message'), `Opened ${rec.student}'s ${SHOT_BY_ID[c.shot].name.toLowerCase()} from ${fmtDate(rec.createdAt)}${images ? '' : ' (saved without video: the skeleton replays)'}. It is compared with your current references, so the score can differ from the one saved.`, 'ok');
+  showMessage($('analyze-message'), `Opened ${rec.student}'s ${SHOT_BY_ID[c.shot].name.toLowerCase()} from ${fmtDate(rec.createdAt)}${images ? '' : ' (saved without video: the skeleton replays)'}. The score is worked out again, so it can differ from the one saved.`, 'ok');
   viewer.jumpTo('contact');
 }
 
@@ -1761,7 +1849,14 @@ async function pickRefStroke(i) {
   $('ref-stroke-chips').querySelectorAll('.chip').forEach((b) => b.setAttribute('aria-pressed', String(+b.dataset.i === i)));
   const it = clip.items[i];
   const { range, stroke } = A.recut(it.full, it.shot);
-  const images = await extractFrames(clip.video, stroke.frames.map((_, k) => clip.videoTime(it.full.offset + range[0] + k)));
+  // Nothing to save until this stroke's pictures are read.
+  const save = $('ref-save'), ask = (refDraft.asked = (refDraft.asked || 0) + 1);
+  save.disabled = true; save.textContent = 'Reading the pictures';
+  let images;
+  try {
+    images = await extractFrames(clip.video, stroke.frames.map((_, k) => clip.videoTime(it.full.offset + range[0] + k)));
+  } finally { if (ask === refDraft.asked) { save.disabled = false; save.textContent = 'Save to library'; } }
+  if (ask !== refDraft.asked) { images.forEach((b) => b.close?.()); return; } // another stroke was picked meanwhile
   refDraft.current?.images?.forEach((b) => b.close?.());
   refDraft.current = { stroke, images, shot: it.shot, width: clip.width, height: clip.height };
   renderRefDraft();
@@ -1800,7 +1895,7 @@ $('ref-save').addEventListener('click', async () => {
     $('ref-pick').hidden = true;
     URL.revokeObjectURL(clip.video.src);
     refDraft.clip = null;
-    showMessage($('ref-message'), `Saved as a ${SHOT_BY_ID[d.shot].name.toLowerCase()} reference. It is used automatically for that shot.`, 'ok');
+    showMessage($('ref-message'), `Saved as a ${SHOT_BY_ID[d.shot].name.toLowerCase()} reference. It is shown next to that shot from now on. ${proRange(d.shot, $('ref-view').value) ? 'The score still comes from the pros.' : 'There are no pros for this shot and angle yet, so it is scored against this clip.'}`, 'ok');
     renderLibrary();
   } catch (e) { showMessage($('ref-message'), `Couldn't save: ${e.message}`, 'error'); }
 });
@@ -2016,8 +2111,7 @@ $('delete-all-refs').addEventListener('click', async (e) => {
 function drawThumb(canvas, img, kps, w, h, hand) {
   const W = canvas.width = 320, H = canvas.height = 320;
   const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#17548c';
-  ctx.fillRect(0, 0, W, H);
+  courtBackdrop(ctx, W, H, img ? H : H * 0.9);
   let tf;
   if (img) {
     // Fill the square, centred on the player.

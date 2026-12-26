@@ -50,10 +50,14 @@ with TensorFlow.js.
 - **Long clips** (over 30 seconds) are tracked in two passes so they don't take forever. First the
   fast pose model scans the whole clip at 12 frames a second to find the swings. Then the accurate
   model measures only a short window around each swing at full frame rate: 1.1 s before contact,
-  or 1.8 s for a possible serve or overhead. Progress shows the step and the time left, and the
+  or 1.8 s for a possible serve or overhead. If a stroke turns out to be near the edge, a
+  little more is measured so its take-back and follow-through are whole. Progress shows the step and the time left, and the
   screen is kept on. Keep the page open while it works: phones pause web pages in the background.
   On a synthetic 100-second practice set the scan found all 21 strokes. The accurate model then
   ran on about half the frames, and contact and shot type came out the same as one full pass.
+  Where jumping from frame to frame is the slow part, the clip is played instead and the frames are
+  taken as they pass, which was about three times faster on a 1080p test clip and gives the same
+  measurements. The bar and the time left are for both steps together.
   Reference clips in the Pro library are tracked frame by frame and can be up to 10 minutes.
 - **Starter references.** One tap adds 100 skilled-player strokes (skeletons only) for every shot
   except slice, side-on, from behind and from the front, built from two openly licensed research
@@ -73,10 +77,12 @@ with TensorFlow.js.
   - **Work on this first:** one cue in a few words, and a button that shows the moment. Up to three
     more follow, and up to two things that are already good.
   - **Three moments:** take-back, contact and finish as pictures, with the pros' position drawn on
-    the student's own body and what is clearly different picked out.
+    the student's own body and what is clearly different picked out. **Real pictures** shows the
+    student's own video frames above those of the player they are compared with, when they have video.
   - Side-by-side playback, lined up phase by phase, with both players the same size and facing the
     same way, or one drawn over the other. The player shown is the one who swings most like the
-    student from the same angle; one with video is preferred when it is nearly as close.
+    student from the same angle; players on video always come before drawings. Who is shown never
+    changes the score.
   - A 0–100 match score: half from the direction of each arm, leg and the trunk at four key moments,
     half from the measured checkpoints.
   - All the measurements, folded away: knee bend, elbow at contact, contact height, contact in

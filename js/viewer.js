@@ -3,12 +3,12 @@
 
 import { EDGES, CANON_EDGES, C, anchors, indexFromU, uFromIndex, poseAt } from './analysis.js';
 import { limbLengths, shapeAt, poseOnBody } from './compare.js';
+import { courtBackdrop } from './swingdraw.js';
 
 const COLORS = {
   student: '#dff03a',
   ref: '#a9dcff',
-  bg: '#0d3a63',
-  ground: '#2f6b52',
+  bg: '#0b2857', // around a video that doesn't fill its panel
   line: 'rgba(255,255,255,0.55)',
 };
 
@@ -298,9 +298,7 @@ export class StrokeViewer {
       // The court under the feet.
       let feet = -Infinity;
       for (const f of side.frames) feet = Math.max(feet, f[15][1], f[16][1]);
-      const gy = tf([0, feet + 6])[1];
-      ctx.fillStyle = COLORS.ground; ctx.fillRect(0, gy, W, H - gy);
-      ctx.fillStyle = '#fff'; ctx.fillRect(0, gy, W, Math.max(1, W / 300));
+      courtBackdrop(ctx, W, H, tf([0, feet + 6])[1]);
     }
     if (video && !this.showSkeleton) { this.drawStamp(ctx, side, idx, W, H); return; }
     const kps = interpFrame(side.frames, idx);
@@ -359,8 +357,7 @@ export class StrokeViewer {
   drawOverlay(canvas, s, r) {
     const ctx = canvas.getContext('2d');
     const W = canvas.width, H = canvas.height;
-    ctx.fillStyle = COLORS.bg;
-    ctx.fillRect(0, 0, W, H);
+    courtBackdrop(ctx, W, H);
     // Canonical space: hips at the origin, torso = 1, y up, swing toward +x.
     const yTop = 3.1, yBot = -2.1; // down to the feet
     const k = H / (yTop - yBot);

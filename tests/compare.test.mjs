@@ -77,7 +77,7 @@ test('with a range, a checkpoint inside it is good; a pinned player overrules it
   assert.equal(row(121, null).status, 'good');
   assert.equal(row(121, null).source, 'pros');
   assert.equal(row(178, null).status, 'work');
-  assert.equal(row(160, { loadKnee: 165 }).status, 'good', "the coach's own reference stretches the range");
+  assert.deepEqual(row(165, { loadKnee: 165 }), row(165, null), "the player on screen doesn't change what is good");
   assert.equal(row(160, { loadKnee: 120 }, { pinned: true }).source, 'ref');
 });
 
