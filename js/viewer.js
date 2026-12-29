@@ -158,11 +158,11 @@ export class StrokeViewer {
     const marks = [[ev.prep, this.phases[0]], [ev.contact, this.phases[1]], [ev.finish, this.phases[2]]];
     // Stagger labels that would collide.
     let lastPct = -100, low = false, anyLow = false;
-    // The outer two lean away from the middle one.
-    const lean = (k, pct) => (k === 0 && pct > 18 ? 'first' : k === 2 && pct < 82 ? 'last' : '');
+    // The outer two lean away from the middle one, but never off the screen.
+    const lean = (k, pct) => (k === 2 && pct > 88 ? 'first' : k === 0 && pct > 18 ? 'first' : k === 2 && pct < 82 ? 'last' : '');
     this.ticks.innerHTML = marks.map(([i, name], k) => {
       const pct = (100 * i) / n;
-      low = pct - lastPct < 16 ? !low : false;
+      low = pct - lastPct < (k === 2 && pct > 88 ? 38 : 16) ? !low : false;
       anyLow = anyLow || low;
       lastPct = pct;
       return `<span class="${low ? 'low' : ''} ${lean(k, pct)}" style="left:${pct}%">${name}</span>`;

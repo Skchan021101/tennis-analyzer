@@ -411,6 +411,7 @@ body.live-open { overflow: hidden; }
 .match span { max-width: 9em; }
 .shot-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px; border-radius: var(--radius); background: var(--close-bg); }
 .shot-pick .chip { background: var(--bg); }
+.view-note:not(.ask) { flex-wrap: nowrap; justify-content: space-between; background: none; padding: 4px 0; }
 .shot-pick .chip[aria-pressed="true"] { background: var(--court); }
 .pick-hint { color: var(--muted); }
 .section-title { font-size: 1.5rem; margin-bottom: 10px; }

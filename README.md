@@ -11,7 +11,7 @@ with TensorFlow.js.
 
 - **Automatic shot recognition.** Each swing is labelled as a forehand, two- or one-handed
   backhand, slice, serve, forehand or backhand volley, or overhead by a small model trained on real
-  strokes, one per camera angle (see "Shot recognition" below). The comparison then uses the
+  strokes (see "Finding and naming strokes" below). The comparison then uses the
   references for that shot. When the model isn't sure, the result says so and offers its two best
   guesses as one-tap fixes. Picking a shot yourself always overrides it.
 - **Live tracker.** Point the camera at the student and start hitting. The picture fills the screen,
@@ -116,29 +116,39 @@ with TensorFlow.js.
 - **Export and back up.** **Back up** (on the History page, or in the Pro library) saves everything to one JSON file. Keep it as a backup, or use **Import a backup** to move
   it to another device or share it with another coach.
 
-## Shot recognition
+## Finding and naming strokes
 
-The shot type is recognised by three small networks in `js/shotmodel.js`, one per camera angle,
-trained on real strokes (`tools/training` rebuilds them). Measured on players left out of
-training (6-fold, players never mixed between training and testing):
+Four small networks (`js/strokenetmodel.js`) read the whole movement, picture by picture, and say
+when the ball was hit and which shot it was. They replaced a rule that looked for the fastest hand,
+which often marked the take-back or a walk between points. All figures below come from players the
+networks never saw, played through the app's own live-camera code:
 
-| Camera angle | Strokes | Right overall | Weakest shots |
-| --- | --- | --- | --- |
-| Side-on | 886 from 24 players | 85.6% | one-handed backhand 41%, serve 72% |
-| Behind | 696 from 24 players | 86.5% | one-handed backhand 52%, overhead 68% |
-| Front | 1,989 from 60 players | 66.1% | slice 38%, one-handed backhand 38%, serve 57% |
+| Test | Hits found (within 0.2 s) | False strokes | Shot named right | Right when the app is sure |
+| --- | --- | --- | --- | --- |
+| Side-on, motion capture (207 hits) | 100% | 4 | 92% | 98% of 167 |
+| Behind, motion capture (207 hits) | 100% | 0 | 94% | 98% of 170 |
+| Side-on, real video (48 swings)* | 100% | 0 | 71% | 10 of 10 |
+| Behind, real video (48 swings)* | 100% | 0 | 85% | 18 of 18 |
+| Front, real video (72 swings), fast pose model | 89% | 5 | 83% | 26 of 27 |
+| Front, real video (72 swings), accurate pose model | 89% | 6 | 85% | 27 of 28 |
+| Front, the old rule on the same 72 swings | 60% | 40 | 45% | 24 of 41 |
 
-The hand-written rules used before got 55% right side-on and 30% from behind on the same strokes.
+*Forehands and backhands. The moment of the hit isn't marked in this set, so "found" means one
+stroke was called. These swings, and the motion capture, also helped choose between versions and
+set how sure the app must be to name a volley, so expect a little less on new players. The 72
+front-view swings were scored once, after everything was fixed.
 
-End to end on THETIS beginners p10–p20, who were kept out of training entirely (front camera, no
-ball, 17 fps): a stroke was found in 79% of clips, the shot was right 55% of the time, and 68% when
-the model was confident. **Front-view footage of beginners is the weakest case**, partly because a
-server standing sideways to a front camera hides one arm behind the other. Film side-on when you
-can.
+When the app isn't sure it shows its two best guesses to tap. From the front it always asks for
+serve, overhead, slice and backhand volley, which look alike there.
 
-What the numbers don't cover: none of the test footage is your own (your camera, your court, a real
-ball). Slice has no side-on or behind training data at all, and one-handed backhands come from only
-a few players. When a stroke is misread, the one-tap fix or the shot chips correct it.
+**Camera angle.** On Auto the app works out the angle from the strokes themselves. It decides only
+after five strokes and when at least 95% sure; otherwise it asks once. In tests it was right 95-100%
+of the times it decided, but after five strokes of real side-on or behind footage it had decided
+only a quarter to a third of the time, so expect to be asked. Side-on is the best place for the camera.
+
+What the numbers don't cover: none of this footage is your own (your camera, your court, a real
+ball, rallies). Slice has no side-on or behind data at all, and one-handed backhands come from only
+a few players.
 
 ## How good is the comparison?
 
@@ -320,14 +330,16 @@ generated strokes. They need Node 22 or later.
 | `js/report.js`, `js/drills.js` | Player report: pools a session's checkpoints into strengths and fixes, with a starter drill for each fix. |
 | `js/session.js` | Session review: picks each shot's best and weakest stroke, and decides which strokes keep their video frames. |
 | `js/longclip.js` | Plans the two passes for long clips: scan settings, the window measured around each swing, matching scan hits to measured strokes, and the time-left estimate. |
-| `js/capture.js` | Steps through clips frame by frame. The live camera loop keeps a 5.5-second buffer and confirms each stroke 1.6 s after its hand-speed peak, so a hit that follows the preparation replaces it. |
+| `js/capture.js` | Steps through clips frame by frame. The live camera loop keeps a 5.5-second buffer, asks the stroke finder about it five times a second, and calls a stroke 0.7 s after the hit, once the answer has settled. |
 | `js/compare.js`, `js/proranges.js` | Comparison with the pros: the direction of each limb at four moments against the pros' range, the match score, and the pros' position redrawn on the student's body. The ranges are made by `tools/training/ranges.mjs`. |
 | `js/moments.js` | The three pictures: take-back, contact and finish. |
 | `js/tracker.js` | What the player is doing right now, live, and what is wrong with the framing. |
 | `js/swingdraw.js` | The ring, figure and swing ribbon drawn over the player, live and on clips. |
 | `js/trackview.js` | Tracked playback of a clip, and recording it. |
 | `js/sound.js` | Finds the sound of a ball being hit, in a clip or from the microphone. |
-| `js/shotmodel.js` | The trained shot recognisers (one per camera angle) and their measured accuracy. |
+| `js/strokenet.js`, `js/strokenetmodel.js`, `js/strokeworker.js` | The stroke finder: reads the whole movement, says when the ball was hit and which shot it was. Runs in a worker during a live session. |
+| `js/viewguess.js`, `js/viewmodel.js` | Works out the camera angle from how the player moves over several strokes. |
+| `js/shotmodel.js` | The older shot recognisers (one per camera angle), still used for the quick first scan of long clips. |
 | `library/starter.json` | The built-in starter references. |
 | `js/prokeypoints.js` | Turns pro keypoint CSV files (kept outside the repo) into player-named references. `tools/pro-keypoints.mjs` does the same from the command line. |
 | `js/analysis.js` | Cleans the tracks: fixes left/right swaps, fills gaps, smooths and resamples. Also finds strokes, events and metrics, and rates the checkpoints. Pure functions, unit-tested in Node. |
@@ -369,11 +381,10 @@ The measurements are 2D, taken from one camera:
 
 - **One player in frame.** The model tracks the most prominent person, so keep other players out
   of the shot.
-- **Shot recognition is roughly 86% right side-on or from behind, 66% from the front**, on players
-  it wasn't trained on (see above). It needs the whole body in view. Slice and one-handed
-  backhand are the least reliable calls. If it guesses wrong, pick the shot by hand.
-- **A preparation movement can still count as a stroke** when it is much faster than the hit
-  (for example a shadow swing without a ball). Discard it, or set Swing detection to Strict.
+- **Side-on or behind works better than the front** (see "Finding and naming strokes"). The whole
+  body must be in view. Compact groundstrokes can be taken for volleys, and serve, overhead and
+  slice look alike from the front, so the app asks there. If a name is wrong, pick the shot by hand.
+- **A full shadow swing without a ball counts as a stroke.** A take-back that stops doesn't.
 - **Checkpoints need visible joints.** A checkpoint is skipped when the joints it measures weren't
   clearly seen, for example knees out of frame.
 - **The racquet isn't tracked.** Contact is estimated from the hand-speed peak, and you can
