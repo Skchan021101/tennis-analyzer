@@ -96,7 +96,7 @@ test('advice at a glance has no measurements or blanks in it', () => {
 test('the starter set is complete strokes from the corrected edition', () => {
   assert.equal(refs.length, 100);
   for (const r of refs) {
-    assert.equal(r.starter, 2, r.id);
+    assert.equal(r.starter, 3, r.id);
     const e = analyze(r).events;
     assert.ok(e.prep < e.contact && e.contact < e.finish, r.id);
   }

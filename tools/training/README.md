@@ -43,6 +43,26 @@ node library.mjs lib 5 && cp lib/starter.json ../../library/starter.json
 (including one-handed backhand and slice). THETIS has no licence file and asks users to cite it, so
 that file isn't published with the app. Import it yourself with **Pro library → Import**.
 
+## 4. The stroke finder and the camera angle (`finder/`)
+
+Python with numpy, torch, scikit-learn, opencv and onnxruntime. Run from a work folder with the
+three datasets under `ds/` and MoveNet converted to ONNX under `onnx/`.
+
+| Script | What it does |
+| --- | --- |
+| `pose.py` | Tracks the THETIS videos with MoveNet, cropping as `js/pose.js` does |
+| `mocap3d.mjs` | Tennis-MoCap as 3D joints, so `mocap.py` can film it from any direction |
+| `firstlabels.py`, `relabel.py` | THETIS says which shot a clip holds, not when: finds the hit and the hitting hand |
+| `run.py <name> 80 .35 36 <seed> [final]` | Trains one network. The app's four, all `final`: seeds 41 and 42 as here, and 31 and 32 with no MvST swings (`BV=0`, and 40 and 24 for `BT` and `BM`) |
+| `exportapp.py <names> js/strokenetmodel.js` | Writes the weights for the app |
+| `viewtrain.py <seed>`, `viewexport.py js/viewmodel.js` | The camera-angle model |
+
+These are the scripts as they were run, kept as a record; intermediate files (`poses/`, `label/`)
+aren't in the repository. Settings used: `OFF=.02 DIL=1,2,4,8,16 ABORT=.3`.
+
+THETIS videos are mirror images. The finder turns them back; `shotmodel.js`'s front model was
+trained before this was noticed, one more reason it was weak.
+
 ## Notes
 
 - `VIEWS=side,behind node final.mjs ../../js/shotmodel.js` retrains only those models and keeps the

@@ -1,6 +1,8 @@
 import { SHOTS, SHOT_BY_ID, VIEWS, AUTO, METRICS, CALLS, cueFor, shotFromName } from './shots.js';
 import * as A from './analysis.js';
 import { createEstimator } from './pose.js';
+import { findStrokes, nameShot } from './strokenet.js';
+import { viewChances, decideView, VIEW_AFTER } from './viewguess.js';
 import { openVideo, processClip, joinClips, extractFrames, MAX_CLIP_SECONDS, MAX_CLIP_TEXT, bitmapsToBlobs, blobsToBitmaps, LiveSession } from './capture.js';
 import * as store from './store.js';
 import { StrokeViewer, SIDE_COLORS } from './viewer.js';
@@ -17,7 +19,7 @@ import { TrackView, poseTrack, recordTrack } from './trackview.js';
 import { SwingTracker, liveStats, framing } from './tracker.js';
 import { LONG_CLIP, MAX_CLIP, SCAN, SCAN_RATE, MEASURE_FPS, strokeSpan, planWindows, confirmStrokes, secondsLeft, paceMeter, fmtLeft, measureGuess, jobShare, missingAround } from './longclip.js';
 
-const APP_VERSION = 'Version 14';
+const APP_VERSION = 'Version 15';
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const viewName = (id) => VIEWS.find((v) => v.id === id)?.name || id;
@@ -33,7 +35,12 @@ const savePrefs = () => { try { localStorage.setItem(PREF_KEY, JSON.stringify(pr
 const state = {
   shot: SHOT_BY_ID[prefs.shot] ? prefs.shot : 'auto', // 'auto' = detect the shot type
   hand: prefs.hand === 'L' ? 'L' : 'R',
-  view: VIEWS.some((v) => v.id === prefs.view) ? prefs.view : 'side',
+  // Where the camera stands. On 'auto' it starts as side-on, the recommended
+  // place, and is worked out from the strokes (see learnView).
+  view: prefs.viewMode === 'fixed' && VIEWS.some((v) => v.id === prefs.view) ? prefs.view : 'side',
+  viewAuto: prefs.viewMode !== 'fixed',
+  viewKnown: false, // on auto: worked out, or answered by the coach
+  viewAnswered: false,
   student: prefs.student || '',
   refs: [],
   sessions: [],
@@ -88,8 +95,8 @@ function buildSetup() {
   $('shot-chips').innerHTML = [AUTO, ...SHOTS].map((s) => `
     <label class="chip${s.id === 'auto' ? ' chip-auto' : ''}"><input type="radio" name="shot" value="${s.id}" ${s.id === state.shot ? 'checked' : ''}>${esc(s.name)}</label>`).join('');
   const viewOpts = VIEWS.map((v) => `<option value="${v.id}">${v.name}</option>`).join('');
-  $('view-select').innerHTML = viewOpts;
-  $('view-select').value = state.view;
+  $('view-select').innerHTML = `<option value="auto">Auto</option>${viewOpts}`;
+  $('view-select').value = state.viewAuto ? 'auto' : state.view;
   $('ref-view').innerHTML = viewOpts;
   $('ref-shot').innerHTML = [AUTO, ...SHOTS].map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
   $('ref-shot').value = 'auto';
@@ -110,20 +117,23 @@ function buildSetup() {
     const c = state.current;
     rescoreSession();
     if (c && c.source !== 'demo') {
-      c.detected = A.detectShot(c.full.stroke, { hand: state.hand, view: state.view });
+      c.detected = nameShot(c.full.stroke, { hand: state.hand, view: state.view });
       setCurrentShot(state.shot === 'auto' && !c.manualShot ? c.detected.shot : c.shot);
     }
   }));
   $('view-select').addEventListener('change', (e) => {
-    state.view = e.target.value; prefs.view = state.view; savePrefs();
-    if (state.live) state.live.config.view = state.view;
-    // The shot recogniser depends on the camera angle, so re-check the stroke on screen.
-    const c = state.current;
-    rescoreSession();
-    if (c && c.source !== 'demo') {
-      c.detected = A.detectShot(c.full.stroke, { hand: state.hand, view: state.view });
-      setCurrentShot(state.shot === 'auto' && !c.manualShot ? c.detected.shot : c.shot);
-    } else refreshSetup();
+    state.viewAuto = e.target.value === 'auto';
+    prefs.viewMode = state.viewAuto ? 'auto' : 'fixed';
+    if (state.viewAuto) { forgetView(); savePrefs(); applyView(state.view); learnView({ done: !!state.clip }); return; }
+    prefs.view = e.target.value; savePrefs();
+    applyView(e.target.value);
+  });
+  $('view-note').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-view]');
+    if (!b) return;
+    if (b.dataset.view === 'change') { state.viewKnown = false; state.viewAnswered = true; renderViewNote(true); return; }
+    state.viewKnown = state.viewAnswered = true;
+    applyView(b.dataset.view);
   });
   $('ref-select').addEventListener('change', (e) => {
     const shot = effectiveShot();
@@ -244,13 +254,61 @@ function rescoreSession({ redetect = true } = {}) {
     const c = e.current;
     if (!c || c === state.current) continue;
     if (redetect) {
-      c.detected = A.detectShot(c.full.stroke, { hand: state.hand, view: state.view });
+      c.detected = nameShot(c.full.stroke, { hand: state.hand, view: state.view });
       applyShot(c, state.shot === 'auto' && !c.manualShot ? c.detected.shot : c.shot);
     }
     scoreEntry(e);
   }
   renderSessionReview();
   if (state.liveStrokes.length) renderLiveChips(state.liveStrokes.findIndex((e) => e.current && e.current === state.current));
+}
+
+// ---------- camera angle ----------
+// The pros are compared from the same angle, so everything is judged again
+// when the angle changes.
+function applyView(view) {
+  state.view = view;
+  if (state.live) state.live.config.view = view;
+  const c = state.current;
+  rescoreSession();
+  if (c && c.source !== 'demo') {
+    c.detected = nameShot(c.full.stroke, { hand: state.hand, view });
+    setCurrentShot(state.shot === 'auto' && !c.manualShot ? c.detected.shot : c.shot);
+  } else refreshSetup();
+  renderViewNote();
+}
+
+// A new session: the camera may stand somewhere else.
+function forgetView() {
+  if (!state.viewAuto) return;
+  state.viewKnown = state.viewAnswered = false;
+  state.view = 'side';
+}
+
+// On auto, work the angle out from the latest strokes. Until it is clear, the
+// best guess is used and nothing is claimed; if it stays unclear the coach is
+// asked, once. done: no more strokes are coming (a clip).
+function learnView({ done = false } = {}) {
+  const list = state.liveStrokes.slice(-12);
+  if (!state.viewAuto || state.viewAnswered || !list.length) { renderViewNote(state.viewAnswered && !state.viewKnown); return; }
+  for (const e of list) if (e.viewHand !== state.hand) { e.viewHand = state.hand; e.viewP = viewChances(e.full, state.hand); }
+  const d = decideView(list.map((e) => e.viewP));
+  if (d.sure) state.viewKnown = true;
+  if (d.view !== state.view && (d.sure || (!state.viewKnown && d.p >= 0.7))) applyView(d.view);
+  renderViewNote(!state.viewKnown && (done || list.length >= VIEW_AFTER));
+}
+
+const VIEW_WORDS = { side: 'side-on', behind: 'from behind', front: 'from the front' };
+function renderViewNote(ask = false) {
+  const el = $('view-note');
+  el.hidden = !state.viewAuto || !state.liveStrokes.length || !(state.viewKnown || ask);
+  if (el.hidden) return;
+  if (ask) {
+    el.innerHTML = `<span>Where was the camera?</span>${VIEWS.map((v) => `<button type="button" class="chip" data-view="${v.id}">${v.name}</button>`).join('')}<span class="pick-hint">so the pros are compared from the same angle</span>`;
+  } else {
+    el.innerHTML = `<span>Filmed ${VIEW_WORDS[state.view]}.${state.view === 'side' ? '' : ' Film side-on to also check elbows, knees and contact in front.'}</span><button type="button" class="btn btn-ghost btn-small" data-view="change">Change</button>`;
+  }
+  el.classList.toggle('ask', ask);
 }
 
 // The shot being worked on: the one on screen, else the chosen one (null
@@ -269,10 +327,10 @@ function refreshSetup() {
     : `<strong>Filming ${esc(cfg.name.toLowerCase())}:</strong> ${esc(cfg.film)}`;
   if (state.view !== 'side') {
     $('film-tip').innerHTML += state.view === 'front'
-      ? ' <strong>Front camera:</strong> shot recognition is less reliable from the front (about 66% right, against 86% side-on) and elbow, knee and contact-in-front checks are hidden. Side-on gives the most complete analysis.'
-      : ' <strong>Behind camera:</strong> shot recognition works about as well as side-on, but elbow, knee and contact-in-front checks need a side-on camera.';
+      ? ' <strong>Front camera:</strong> serves and overheads, and backhand slices and volleys, look alike from here, so you are asked which one it was. Elbow, knee and contact-in-front checks need a side-on camera.'
+      : ' <strong>Behind camera:</strong> elbow, knee and contact-in-front checks need a side-on camera.';
   }
-  $('setup-summary').textContent = `${state.shot === 'auto' ? 'Any shot' : SHOT_BY_ID[state.shot].name}, ${{ side: 'side-on', behind: 'from behind', front: 'from the front' }[state.view]}, ${state.hand === 'L' ? 'left' : 'right'}-handed`;
+  $('setup-summary').textContent = `${state.shot === 'auto' ? 'Any shot' : SHOT_BY_ID[state.shot].name}, ${state.viewAuto && !state.viewKnown ? 'any camera angle (side-on is best)' : VIEW_WORDS[state.view]}, ${state.hand === 'L' ? 'left' : 'right'}-handed`;
   document.querySelector('.court').classList.toggle('compact', state.liveStrokes.length > 0 || (!!state.current && state.current.source !== 'demo'));
   const sel = $('ref-select');
   if (!shot) {
@@ -374,7 +432,7 @@ function analyzeCurrent() {
 // the shot type changes (a serve needs more lead-in than a volley).
 function buildCurrent(source, full, images, width, height, extra = {}) {
   const c = { source, createdAt: Date.now(), full: { stroke: full, images }, width, height, ...extra };
-  c.detected = A.detectShot(full, { hand: state.hand, view: state.view });
+  c.detected = nameShot(full, { hand: state.hand, view: state.view });
   applyShot(c, state.shot === 'auto' ? c.detected.shot : state.shot);
   return c;
 }
@@ -699,6 +757,7 @@ async function analyzeClipFile(file) {
     hideProgress('');
     releaseCurrent(); // a clip starts a new session
     state.current = null;
+    forgetView();
     state.clip = { video, duration: video.duration / timeScale, long, timeScale, sound, seqs: found.seqs, name: file.name };
     video = null; // kept for the session's frames
     if (found.stopped) showMessage($('analyze-message'), `Stopped: ${found.strokes.length === 1 ? '1 stroke was' : `${found.strokes.length} strokes were`} measured before you stopped.`, 'ok');
@@ -714,6 +773,7 @@ async function analyzeClipFile(file) {
       e.current = buildCurrent('clip', e.full, null, e.width, e.height, { createdAt: now, clipAt: e.at });
       scoreEntry(e);
     }
+    learnView({ done: true });
     renderSessionReview();
     await openTrack();
     await selectLiveStroke(0);
@@ -761,8 +821,8 @@ async function trackShortClip(video, timeScale, opts, signal) {
     res = e.partial;
     stopped = true;
   }
-  let contacts = A.detectStrokes(res.seq, opts);
-  if (!contacts.length) contacts = A.detectStrokes(res.seq, { ...opts, sensitivity: 2.5, relative: 0.3 });
+  let contacts = findStrokes(res.seq, { hand: opts.hand });
+  if (!contacts.length) contacts = findStrokes(res.seq, { hand: opts.hand, sensitivity: 2 }); // a clip usually has a stroke in it
   return { width: res.width, height: res.height, strokes: contacts.map((c) => clipStroke(res, c)), stopped, seqs: [res.seq] };
 }
 
@@ -792,8 +852,11 @@ async function trackLongClip(video, timeScale, opts, signal) {
   let share = 0;
   const show = (text, left) => { share = jobShare(since(begun), left, share); setProgress('', `${text} · ${fmtLeft(left)}`, share); };
   // Each swing's window: long for a serve or overhead, shorter for the rest.
+  // With the camera angle still to be worked out, look as carefully as from
+  // the front, where swings look slowest.
+  const look = { ...opts, view: state.viewAuto ? 'front' : opts.view };
   const plan = (seq) => {
-    const spans = A.detectStrokes(seq, { ...opts, ...SCAN.find }).map((i) => {
+    const spans = A.detectStrokes(seq, { ...look, ...SCAN.find }).map((i) => {
       const guess = opts.shot === 'auto' ? A.detectShot(A.cutStroke(seq, i, 'auto'), { hand: opts.hand, view: opts.view }) : null;
       return { t: seq.t0 + i / seq.fps, ...strokeSpan(SHOTS, opts.shot, guess) };
     });
@@ -830,7 +893,7 @@ async function trackLongClip(video, timeScale, opts, signal) {
   for (const w of windows) {
     let res, contacts;
     const timeOf = (i) => res.seq.t0 + i / res.seq.fps;
-    const confirm = () => { contacts = confirmStrokes(w.hits, (o) => A.detectStrokes(res.seq, { ...opts, ...o }), timeOf, w); };
+    const confirm = () => { contacts = confirmStrokes(w.hits, ({ sensitivity }) => findStrokes(res.seq, { hand: opts.hand, sensitivity: sensitivity ? 1.5 : 1 }), timeOf, w); };
     try {
       res = await measure(w.start, w.end);
       confirm();
@@ -907,7 +970,7 @@ async function startLive() {
     state.current = null;
     $('result').hidden = true;
   }
-  if (!state.liveStrokes.length) state.liveTally = {};
+  if (!state.liveStrokes.length) { state.liveTally = {}; forgetView(); renderViewNote(); refreshSetup(); }
   renderTally();
   if (state.liveStrokes.length) renderLiveChips(state.current?.liveIndex ?? -1);
   else $('stroke-strip').hidden = true;
@@ -1244,7 +1307,9 @@ $('sr-clear').addEventListener('click', (e) => {
   state.current = null;
   $('result').hidden = true;
   $('stroke-strip').hidden = true;
-  if (state.live) { state.live.recentPeaks = []; }
+  forgetView();
+  renderViewNote();
+  refreshSetup();
 });
 
 function stopLive() {
@@ -1304,6 +1369,7 @@ function onLiveStroke({ stroke, bitmaps, width, height, heard }) {
   }
   selectLiveStroke(state.liveStrokes.length - 1).then(() => {
     const c = entry.current;
+    learnView();
     state.liveTally[c.shot] = (state.liveTally[c.shot] || 0) + 1;
     entry.tallied = c.shot;
     renderTally();
@@ -1726,13 +1792,14 @@ async function openSession(rec) {
   // Analyse it as it was recorded: same camera angle and hand.
   state.view = rec.view || state.view;
   state.hand = rec.hand === 'L' ? 'L' : 'R';
-  $('view-select').value = state.view;
+  renderViewNote();
+  $('view-select').value = state.viewAuto ? 'auto' : state.view;
   $(`hand-${state.hand.toLowerCase()}`).checked = true;
   let images = null;
   try { images = rec.images?.length ? await blobsToBitmaps(rec.images) : null; } catch { images = null; }
   const full = { ...rec.stroke, offset: 0, t0: 0 };
   const c = { source: 'history', createdAt: rec.createdAt, full: { stroke: full, images }, width: rec.stroke.width, height: rec.stroke.height, student: rec.student, sessionId: rec.id };
-  c.detected = A.detectShot(full, { hand: state.hand, view: state.view });
+  c.detected = nameShot(full, { hand: state.hand, view: state.view });
   c.manualShot = true; // keep the shot it was saved as
   applyShot(c, SHOT_BY_ID[rec.shot] ? rec.shot : c.detected.shot);
   state.current = c;
@@ -1766,7 +1833,7 @@ $('save-ref-confirm').addEventListener('click', async () => {
 function findRefStrokes(seq, opts, timingUnknown) {
   for (const k of timingUnknown ? [1, 2, 0.5] : [1]) {
     const s = k === 1 ? seq : { ...seq, fps: seq.fps * k };
-    let strokes = A.detectStrokes(s, opts);
+    let strokes = timingUnknown ? A.detectStrokes(s, opts) : findStrokes(s, opts);
     if (!strokes.length) strokes = A.detectStrokes(s, { ...opts, sensitivity: 2.5, relative: 0.3 });
     if (strokes.length) return { seq: s, strokes };
   }
@@ -1830,7 +1897,7 @@ $('ref-input').addEventListener('change', async (e) => {
     if (!strokes.length) { showMessage($('ref-message'), 'No swing was found. Check the whole body is visible and "Plays" is set correctly.', 'error'); return; }
     const items = strokes.map((contact) => {
       const full = A.cutStroke(res.seq, contact, 'auto');
-      const detected = A.detectShot(full, { hand, view: $('ref-view').value });
+      const detected = nameShot(full, { hand, view: $('ref-view').value });
       return { contact, full, shot: shot === 'auto' ? detected.shot : shot };
     });
     if (refDraft.clip?.video) URL.revokeObjectURL(refDraft.clip.video.src);
@@ -2065,7 +2132,7 @@ async function importClip(file, filePath, opts, est, signal, onProgress) {
     // One reference per clip: the strongest stroke.
     const contact = A.strongestStroke(res.seq, contacts, opts.hand);
     const full = A.cutStroke(res.seq, contact, 'auto');
-    const shot = named || A.detectShot(full, { hand: opts.hand, view: opts.view }).shot;
+    const shot = named || nameShot(full, { hand: opts.hand, view: opts.view }).shot;
     const { range, stroke } = A.recut(full, shot);
     const analysis = A.analyzeStroke(stroke, { shot, hand: opts.hand, view: opts.view });
     let images = null;
@@ -2271,10 +2338,11 @@ async function fetchStarter() {
 }
 
 // The first starter set had strokes that began mid-swing and angles that were
-// labelled wrongly. Replace it with the corrected set, leaving the coach's own
+// labelled wrongly; the second had two one-handed backhands with the hit marked
+// on the follow-through. Replace them with the corrected set, leaving the coach's own
 // references alone. Nothing is removed until the new set is in.
 async function upgradeStarter() {
-  const old = state.refs.filter((r) => /^ref_(mocap|mvst)_/.test(r.id) && r.starter !== 2);
+  const old = state.refs.filter((r) => /^ref_(mocap|mvst)_/.test(r.id) && r.starter !== 3);
   if (!old.length) return;
   try {
     const data = await fetchStarter(), ids = new Set(data.refs.map((r) => r.id));

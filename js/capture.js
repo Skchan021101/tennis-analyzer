@@ -1,6 +1,7 @@
 // Getting poses out of video: uploaded/recorded clips and the live camera.
 
-import { buildSequence, speedSeries, torsoLength, bodyVisible, cutStroke, strokeQuality, pickStrokes, MIN_STROKE_GAP, VIEW_SPEED } from './analysis.js';
+import { buildSequence, speedSeries, torsoLength, bodyVisible, cutStroke } from './analysis.js';
+import { findHits, LEAST, HIT_GAP, NET_FPS } from './strokenet.js';
 import { shotConfig } from './shots.js';
 import { MicListener, HEARD_WITHIN } from './sound.js';
 import { framePicker, missingTimes, playPays, sourceStep } from './longclip.js';
@@ -326,6 +327,35 @@ export async function blobsToBitmaps(blobs) {
 
 // ---------- live camera ----------
 
+const LOOK_EVERY = 0.2; // seconds between two looks for a stroke
+const LOOK_SPAN = 4.2;  // seconds of movement the stroke finder reads
+const LOOK_BACK = 0.7;  // seconds of follow-through it needs to see
+const LOOK_FOR = 1.2;   // how much older than that a hit may be and still be called
+const STILL = 1.5;      // hand speed (torso lengths/s) below which nobody hits a ball
+
+// The stroke finder in its own worker, shared by every camera run. Where
+// workers can't load modules (or in the tests) it runs in the page instead.
+let finderWorker;
+function finder() {
+  if (finderWorker !== undefined) return finderWorker;
+  finderWorker = null;
+  try {
+    if (typeof Worker === 'undefined') return null;
+    const w = new Worker(new URL('./strokeworker.js', import.meta.url), { type: 'module' });
+    const open = new Map();
+    let n = 0;
+    const fail = (e) => { finderWorker = null; w.terminate(); open.forEach((p) => p.reject(e)); open.clear(); };
+    w.onmessage = ({ data }) => {
+      const p = open.get(data.id);
+      open.delete(data.id);
+      if (data.error) p?.reject(new Error(data.error)); else p?.resolve(data.hits);
+    };
+    w.onerror = (e) => fail(new Error(e.message || 'The stroke finder stopped.'));
+    finderWorker = { ask: (frames, opts) => new Promise((resolve, reject) => { open.set(++n, { resolve, reject }); w.postMessage({ id: n, frames, opts }); }) };
+  } catch { finderWorker = null; }
+  return finderWorker;
+}
+
 export class LiveSession extends EventTarget {
   constructor(video, overlay) {
     super();
@@ -342,7 +372,9 @@ export class LiveSession extends EventTarget {
     this.retained = new Map(); // bitmap -> number of captured strokes using it
     this.mic = null;
     this.heard = []; // { t, strength } of the last few seconds
-    this.recentPeaks = []; // hand-speed peaks of the last few strokes
+    this.lastLook = -Infinity; // when the stroke finder last ran
+    this.looking = null; // the camera run whose answer is still awaited
+    this.run = 0;
   }
 
   static supported() {
@@ -402,6 +434,7 @@ export class LiveSession extends EventTarget {
   }
 
   clearBuffer() {
+    this.run++; // an answer still on its way belongs to frames that are gone
     for (const s of this.buffer) if (!this.retained.has(s.bmp)) s.bmp?.close?.();
     this.buffer = [];
   }
@@ -461,51 +494,41 @@ export class LiveSession extends EventTarget {
 
   heardAt(t) { return this.heard.find((h) => Math.abs(h.t - t) <= HEARD_WITHIN) || null; }
 
+  // Look for a finished stroke. The stroke finder needs to see the
+  // follow-through, so a hit is called LOOK_BACK seconds after it.
   detect(now) {
+    if (this.looking === this.run || now - this.lastLook < LOOK_EVERY) return;
     const cfg = shotConfig(this.config.shot);
-    const fps = 30;
-    // A swing is confirmed only once nothing later can replace it: a hit that
-    // follows the preparation within MIN_STROKE_GAP takes its place.
-    const look = Math.max(cfg.post, MIN_STROKE_GAP);
-    const win = this.buffer.filter((s) => s.t >= now - (cfg.pre + look + 1.0));
-    if (win.length < 8 || win[win.length - 1].t - win[0].t < cfg.post + 0.5) return;
-    const seq = buildSequence(win, { fps, width: this.video.videoWidth, height: this.video.videoHeight });
+    const wait = Math.max(cfg.post, LOOK_BACK);
+    const win = this.buffer.filter((s) => s.t >= now - LOOK_SPAN);
+    if (win.length < 8 || win[win.length - 1].t - win[0].t < wait + 0.5) return;
+    this.lastLook = now;
+    const seq = buildSequence(win, { fps: NET_FPS, width: this.video.videoWidth, height: this.video.videoHeight });
+    const settled = (t) => t <= now - wait && t > now - wait - LOOK_FOR && t >= this.lastContactT + HIT_GAP;
+    // Nothing moved fast enough to be a hit: don't trouble the finder.
     const torso = torsoLength(seq.frames);
-    const wri = this.config.hand === 'L' ? 9 : 10;
-    const v = speedSeries(seq.frames, wri, fps, torso);
-    const tOf = (i) => seq.t0 + i / fps;
-    const half = Math.round(0.35 * fps);
-    // After a few swings, a stroke must also be at least 40% as fast as this
-    // player's typical swing, which filters out slower in-between movements.
-    let minSpeed = (cfg.minSpeed * (VIEW_SPEED[this.config.view] || 1)) / this.config.sensitivity;
-    if (this.recentPeaks.length >= 3) {
-      const sorted = [...this.recentPeaks].sort((x, y) => x - y);
-      minSpeed = Math.max(minSpeed, (0.4 / this.config.sensitivity) * sorted[sorted.length >> 1]);
-    }
-    const cands = [];
-    for (let i = 0; i < v.length; i++) {
-      if (v[i] < minSpeed || !bodyVisible(seq.frames[i])) continue;
-      let isMax = true;
-      for (let k = Math.max(0, i - half); k <= Math.min(v.length - 1, i + half); k++) if (v[k] > v[i]) { isMax = false; break; }
-      if (isMax && strokeQuality(seq, i, { hand: this.config.hand, torso, v }).ok) cands.push(i);
-    }
-    const picked = pickStrokes(cands, v, Math.round(MIN_STROKE_GAP * fps), fps);
-    const isNew = (i) => tOf(i) > this.lastContactT + MIN_STROKE_GAP - 0.05;
-    let best = picked.find((i) => tOf(i) <= now - look && isNew(i));
-    // Hearing the ball at the hand's fastest moment settles it, so the stroke
-    // is called as soon as its follow-through is in: about a second sooner.
-    // Only for a swing about as fast as this player's others, so a bounce
-    // heard during the take-back isn't taken for the hit.
-    if (best == null && this.recentPeaks.length >= 3) {
-      const typical = [...this.recentPeaks].sort((x, y) => x - y)[this.recentPeaks.length >> 1];
-      best = picked.find((i) => tOf(i) <= now - cfg.post && isNew(i) && v[i] >= 0.75 * typical && this.heardAt(tOf(i)));
-    }
-    if (best == null) return;
-    const tc = tOf(best);
-    if (tc - cfg.pre < this.buffer[0].t - 0.05) return; // not enough lead-in recorded yet
+    const v = speedSeries(seq.frames, this.config.hand === 'L' ? 9 : 10, NET_FPS, torso);
+    if (!v.some((x, i) => x >= STILL && settled(seq.t0 + i / NET_FPS))) return;
+    const run = this.run;
+    const opts = { hand: this.config.hand, least: LEAST / this.config.sensitivity };
+    const answer = (hits) => {
+      if (run !== this.run) return; // the camera was stopped or turned round meanwhile
+      for (const h of hits) {
+        const tc = seq.t0 + h.i / NET_FPS;
+        if (settled(tc) && bodyVisible(seq.frames[Math.round(h.i)]) && this.capture(tc, cfg)) break;
+      }
+    };
+    const worker = finder();
+    if (!worker) { answer(findHits(seq.frames, opts)); return; }
+    this.looking = run;
+    worker.ask(seq.frames, opts).then(answer, () => {}).finally(() => { if (this.looking === run) this.looking = null; });
+  }
+
+  // Cut the stroke with its contact at time tc out of the last few seconds.
+  capture(tc, cfg) {
+    const fps = 30;
+    if (!this.buffer.length || tc - cfg.pre < this.buffer[0].t - 0.05) return false; // not enough lead-in recorded yet
     this.lastContactT = tc;
-    this.recentPeaks.push(v[best]);
-    if (this.recentPeaks.length > 7) this.recentPeaks.shift();
 
     // Build the stroke from the samples around contact.
     const raw = this.buffer.filter((s) => s.t >= tc - cfg.pre - 0.1 && s.t <= tc + cfg.post + 0.1);
@@ -520,6 +543,7 @@ export class LiveSession extends EventTarget {
     });
     for (const b of new Set(bitmaps)) this.retained.set(b, (this.retained.get(b) || 0) + 1);
     this.dispatchEvent(new CustomEvent('stroke', { detail: { stroke, bitmaps, width: full.width, height: full.height, heard: !!this.heardAt(tc) } }));
+    return true;
   }
 }
 
